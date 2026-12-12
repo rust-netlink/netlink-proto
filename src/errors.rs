@@ -2,7 +2,7 @@
 
 use std::{fmt, io};
 
-use netlink_packet_core::EncodeError;
+use netlink_packet_core::{DecodeError, EncodeError};
 
 /// Errors returned by a netlink connection or handle.
 #[derive(Debug)]
@@ -13,6 +13,9 @@ pub enum NetlinkProtoError {
 
     /// Error while reading from or writing to the netlink socket
     SocketIo(io::Error),
+
+    /// Failed to decode a netlink message
+    Decode(DecodeError),
 
     /// Failed to encode a netlink message
     Encode(EncodeError),
@@ -33,6 +36,7 @@ impl NetlinkProtoError {
                 };
                 Self::SocketIo(duplicated)
             }
+            Self::Decode(err) => Self::Decode(err.clone()),
             Self::Encode(err) => Self::Encode(err.clone()),
         }
     }
@@ -49,6 +53,9 @@ impl fmt::Display for NetlinkProtoError {
                 "error while reading from or writing to the netlink socket: \
                  {err}"
             ),
+            Self::Decode(err) => {
+                write!(f, "failed to decode netlink message: {err}")
+            }
             Self::Encode(err) => {
                 write!(f, "failed to encode netlink message: {err}")
             }
@@ -60,6 +67,7 @@ impl std::error::Error for NetlinkProtoError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::SocketIo(err) => Some(err),
+            Self::Decode(err) => Some(err),
             Self::Encode(err) => Some(err),
             _ => None,
         }
@@ -69,6 +77,12 @@ impl std::error::Error for NetlinkProtoError {
 impl From<io::Error> for NetlinkProtoError {
     fn from(err: io::Error) -> Self {
         Self::SocketIo(err)
+    }
+}
+
+impl From<DecodeError> for NetlinkProtoError {
+    fn from(err: DecodeError) -> Self {
+        Self::Decode(err)
     }
 }
 
@@ -82,7 +96,7 @@ impl From<EncodeError> for NetlinkProtoError {
 mod tests {
     use std::io;
 
-    use netlink_packet_core::EncodeError;
+    use netlink_packet_core::{DecodeError, DecodeErrorKind, EncodeError};
 
     use super::NetlinkProtoError;
 
@@ -107,6 +121,19 @@ mod tests {
         let source = std::error::Error::source(&err)
             .expect("socket error should expose its source");
         assert_eq!(source.to_string(), "test");
+    }
+
+    #[test]
+    fn display_and_source_decode_error() {
+        let err = NetlinkProtoError::from(DecodeError::new(
+            DecodeErrorKind::InvalidLength,
+            "test",
+        ));
+        assert_eq!(
+            err.to_string(),
+            "failed to decode netlink message: invalid length: test"
+        );
+        assert!(std::error::Error::source(&err).is_some());
     }
 
     #[test]

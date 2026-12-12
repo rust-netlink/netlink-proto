@@ -275,7 +275,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::{fmt::Debug, io, sync::Arc};
+    use std::{fmt::Debug, sync::Arc};
 
     use futures_channel::mpsc::unbounded;
     use netlink_packet_core::{
@@ -320,7 +320,7 @@ mod tests {
     impl NetlinkMessageCodec for NoopCodec {
         fn decode<T>(
             _src: &mut [u8],
-        ) -> io::Result<Option<(NetlinkMessage<T>, usize)>>
+        ) -> Result<Option<(NetlinkMessage<T>, usize)>, DecodeError>
         where
             T: NetlinkDeserializable + Debug,
         {
