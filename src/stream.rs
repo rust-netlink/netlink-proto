@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: MIT
+
+use std::{
+    pin::Pin,
+    task::{Context, Poll},
+};
+
+use futures_channel::mpsc::UnboundedReceiver;
+use futures_util::stream::{FusedStream, Stream};
+use netlink_packet_core::NetlinkMessage;
+
+use crate::sys::SocketAddr;
+
+/// A stream of unsolicited messages received from a netlink connection.
+///
+/// This type hides the underlying channel implementation so that the crate can
+/// change it without breaking the public API.
+#[derive(Debug)]
+pub struct NetlinkMessageStream<T> {
+    receiver: UnboundedReceiver<(NetlinkMessage<T>, SocketAddr)>,
+}
+
+impl<T> NetlinkMessageStream<T> {
+    pub(crate) fn new(
+        receiver: UnboundedReceiver<(NetlinkMessage<T>, SocketAddr)>,
+    ) -> Self {
+        Self { receiver }
+    }
+
+    /// Close the receiving half of the stream.
+    ///
+    /// Messages that are already queued can still be read until the stream is
+    /// drained; any message sent afterwards is dropped.
+    pub fn close(&mut self) {
+        self.receiver.close();
+    }
+}
+
+impl<T> Stream for NetlinkMessageStream<T> {
+    type Item = (NetlinkMessage<T>, SocketAddr);
+
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Self::Item>> {
+        Pin::new(&mut self.receiver).poll_next(cx)
+    }
+}
+
+impl<T> FusedStream for NetlinkMessageStream<T> {
+    fn is_terminated(&self) -> bool {
+        self.receiver.is_terminated()
+    }
+}
