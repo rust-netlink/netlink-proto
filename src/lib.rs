@@ -296,8 +296,16 @@ where
     new_connection_with_codec(protocol)
 }
 
-/// Variant of [`new_connection`] that allows specifying a socket type to use
-/// for async handling
+#[cfg_attr(
+    feature = "tokio_socket",
+    doc = "Variant of [`new_connection`] that allows specifying a socket type \
+           to use for async handling"
+)]
+#[cfg_attr(
+    not(feature = "tokio_socket"),
+    doc = "Variant of `new_connection` that allows specifying a socket type \
+           to use for async handling"
+)]
 #[allow(clippy::type_complexity)]
 pub fn new_connection_with_socket<T, S>(
     protocol: isize,
@@ -327,8 +335,16 @@ fn new_sequence() -> Arc<AtomicU32> {
     Arc::new(AtomicU32::new(1))
 }
 
-/// Variant of [`new_connection`] that allows specifying a socket type to use
-/// for async handling and a special codec
+#[cfg_attr(
+    feature = "tokio_socket",
+    doc = "Variant of [`new_connection`] that allows specifying a socket type \
+           to use for async handling and a special codec"
+)]
+#[cfg_attr(
+    not(feature = "tokio_socket"),
+    doc = "Variant of `new_connection` that allows specifying a socket type \
+           to use for async handling and a special codec"
+)]
 #[allow(clippy::type_complexity)]
 pub fn new_connection_with_codec<T, S, C>(
     protocol: isize,
@@ -360,8 +376,16 @@ where
     ))
 }
 
-/// Variant of [`new_connection`] that allows specifying a socket type to use
-/// for async handling, a special codec and a socket
+#[cfg_attr(
+    feature = "tokio_socket",
+    doc = "Variant of [`new_connection`] that allows specifying a socket type \
+           to use for async handling, a special codec and a socket"
+)]
+#[cfg_attr(
+    not(feature = "tokio_socket"),
+    doc = "Variant of `new_connection` that allows specifying a socket type \
+           to use for async handling, a special codec and a socket"
+)]
 #[allow(clippy::type_complexity)]
 pub fn from_socket_with_codec<T, S, C>(
     socket: S,
