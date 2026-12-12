@@ -218,7 +218,7 @@ mod framed;
 pub use crate::framed::NetlinkFramed;
 
 mod stream;
-pub use crate::stream::NetlinkMessageStream;
+pub use crate::stream::{NetlinkMessageStream, NetlinkResponseStream};
 
 mod protocol;
 pub(crate) use self::protocol::{Protocol, Response};
@@ -227,10 +227,6 @@ pub(crate) type Request<T> = self::protocol::Request<
         Result<crate::packet::NetlinkMessage<T>, crate::NetlinkProtoError>,
     >,
 >;
-pub(crate) type ResponseStream<T> = UnboundedReceiver<
-    Result<crate::packet::NetlinkMessage<T>, crate::NetlinkProtoError>,
->;
-
 mod shutdown;
 
 mod connection;
@@ -242,7 +238,7 @@ pub use crate::errors::NetlinkProtoError;
 mod handle;
 pub use crate::handle::{ConnectionHandle, ReplyExpectation};
 
-use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use futures_channel::mpsc::{UnboundedSender, unbounded};
 use std::{
     fmt::Debug,
     sync::{Arc, atomic::AtomicU32},

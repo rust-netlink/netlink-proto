@@ -9,7 +9,7 @@ use futures_channel::mpsc::UnboundedReceiver;
 use futures_util::stream::{FusedStream, Stream};
 use netlink_packet_core::NetlinkMessage;
 
-use crate::sys::SocketAddr;
+use crate::{NetlinkProtoError, sys::SocketAddr};
 
 /// A stream of unsolicited messages received from a netlink connection.
 ///
@@ -48,6 +48,43 @@ impl<T> Stream for NetlinkMessageStream<T> {
 }
 
 impl<T> FusedStream for NetlinkMessageStream<T> {
+    fn is_terminated(&self) -> bool {
+        self.receiver.is_terminated()
+    }
+}
+
+/// A stream of responses to a request sent through a
+/// [`ConnectionHandle`](crate::ConnectionHandle).
+///
+/// This type hides the underlying channel implementation so that the crate can
+/// change it without breaking the public API.
+#[derive(Debug)]
+pub struct NetlinkResponseStream<T> {
+    receiver: UnboundedReceiver<Result<NetlinkMessage<T>, NetlinkProtoError>>,
+}
+
+impl<T> NetlinkResponseStream<T> {
+    pub(crate) fn new(
+        receiver: UnboundedReceiver<
+            Result<NetlinkMessage<T>, NetlinkProtoError>,
+        >,
+    ) -> Self {
+        Self { receiver }
+    }
+}
+
+impl<T> Stream for NetlinkResponseStream<T> {
+    type Item = Result<NetlinkMessage<T>, NetlinkProtoError>;
+
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Self::Item>> {
+        Pin::new(&mut self.receiver).poll_next(cx)
+    }
+}
+
+impl<T> FusedStream for NetlinkResponseStream<T> {
     fn is_terminated(&self) -> bool {
         self.receiver.is_terminated()
     }
