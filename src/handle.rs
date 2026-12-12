@@ -10,7 +10,6 @@ use std::{
 };
 
 use futures_channel::mpsc::{UnboundedSender, unbounded};
-use futures_util::Stream;
 use log::trace;
 use netlink_packet_core::{
     EncodeError, NLM_F_ACK, NLM_F_ECHO, NLM_F_REQUEST, NetlinkMessage,
@@ -18,7 +17,7 @@ use netlink_packet_core::{
 };
 
 use crate::{
-    NetlinkMessageCodec, Request, ResponseStream,
+    NetlinkMessageCodec, NetlinkResponseStream, Request,
     errors::NetlinkProtoError,
     protocol::OutgoingMessage,
     shutdown::{Closed, Shared},
@@ -117,10 +116,7 @@ where
         &self,
         message: NetlinkMessage<T>,
         destination: SocketAddr,
-    ) -> Result<
-        impl Stream<Item = Result<NetlinkMessage<T>, NetlinkProtoError>> + use<T>,
-        NetlinkProtoError,
-    > {
+    ) -> Result<NetlinkResponseStream<T>, NetlinkProtoError> {
         self.request_batch([message], destination)
     }
 
@@ -140,10 +136,7 @@ where
         &self,
         messages: I,
         destination: SocketAddr,
-    ) -> Result<
-        impl Stream<Item = Result<NetlinkMessage<T>, NetlinkProtoError>> + use<T, I>,
-        NetlinkProtoError,
-    >
+    ) -> Result<NetlinkResponseStream<T>, NetlinkProtoError>
     where
         I: IntoIterator<Item = NetlinkMessage<T>>,
     {
@@ -179,10 +172,7 @@ where
         &self,
         messages: I,
         destination: SocketAddr,
-    ) -> Result<
-        impl Stream<Item = Result<NetlinkMessage<T>, NetlinkProtoError>> + use<T, I>,
-        NetlinkProtoError,
-    >
+    ) -> Result<NetlinkResponseStream<T>, NetlinkProtoError>
     where
         I: IntoIterator<Item = (NetlinkMessage<T>, ReplyExpectation)>,
     {
@@ -221,7 +211,7 @@ where
         &self,
         messages: I,
         destination: SocketAddr,
-    ) -> Result<(Request<T>, ResponseStream<T>), NetlinkProtoError>
+    ) -> Result<(Request<T>, NetlinkResponseStream<T>), NetlinkProtoError>
     where
         I: IntoIterator<Item = (NetlinkMessage<T>, bool)>,
     {
@@ -250,7 +240,7 @@ where
             destination,
             token: Arc::new(()),
         };
-        Ok((request, response))
+        Ok((request, NetlinkResponseStream::new(response)))
     }
 
     fn send_request(
