@@ -47,11 +47,11 @@ where
     requests_tx: UnboundedSender<Request<T>>,
     shared: Arc<Shared>,
     sequence: Arc<AtomicU32>,
-    encode: fn(NetlinkMessage<T>, &mut Vec<u8>) -> Result<(), EncodeError>,
+    encode: fn(&NetlinkMessage<T>, &mut Vec<u8>) -> Result<(), EncodeError>,
 }
 
 fn encode_with<T, C>(
-    message: NetlinkMessage<T>,
+    message: &NetlinkMessage<T>,
     buffer: &mut Vec<u8>,
 ) -> Result<(), EncodeError>
 where
@@ -226,7 +226,7 @@ where
             message.header.sequence_number = sequence_number;
             let expecting_ack = message.header.flags & NLM_F_ACK == NLM_F_ACK;
             let mut buffer = Vec::new();
-            (self.encode)(message, &mut buffer)?;
+            (self.encode)(&message, &mut buffer)?;
             outgoing.push(OutgoingMessage {
                 buffer,
                 sequence_number,
@@ -312,7 +312,7 @@ mod tests {
 
     impl NetlinkMessageCodec for NoopCodec {
         fn decode<T>(
-            _src: &mut [u8],
+            _src: &[u8],
         ) -> Result<Option<(NetlinkMessage<T>, usize)>, DecodeError>
         where
             T: NetlinkDeserializable + Debug,
@@ -321,7 +321,7 @@ mod tests {
         }
 
         fn encode<T>(
-            _message: NetlinkMessage<T>,
+            _message: &NetlinkMessage<T>,
             _buffer: &mut Vec<u8>,
         ) -> Result<(), EncodeError>
         where

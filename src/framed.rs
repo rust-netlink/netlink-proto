@@ -64,7 +64,7 @@ where
         } = Pin::get_mut(self);
 
         loop {
-            match C::decode::<T>(&mut reader[*reader_offset..*reader_end]) {
+            match C::decode::<T>(&reader[*reader_offset..*reader_end]) {
                 Ok(Some((item, consumed))) => {
                     *reader_offset += consumed;
                     return Poll::Ready(Some(Ok((item, *in_addr))));
@@ -147,7 +147,7 @@ where
         let (frame, out_addr) = item;
         let pin = self.get_mut();
         let start = pin.writer.len();
-        if let Err(error) = C::encode(frame, &mut pin.writer) {
+        if let Err(error) = C::encode(&frame, &mut pin.writer) {
             pin.writer.truncate(start);
             return Err(NetlinkProtoError::from(error));
         }

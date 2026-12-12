@@ -597,7 +597,7 @@ mod tests {
 
     impl NetlinkMessageCodec for FailingCodec {
         fn decode<T>(
-            _src: &mut [u8],
+            _src: &[u8],
         ) -> Result<Option<(NetlinkMessage<T>, usize)>, DecodeError>
         where
             T: NetlinkDeserializable + Debug,
@@ -606,7 +606,7 @@ mod tests {
         }
 
         fn encode<T>(
-            _message: NetlinkMessage<T>,
+            _message: &NetlinkMessage<T>,
             _buffer: &mut Vec<u8>,
         ) -> Result<(), EncodeError>
         where
