@@ -231,6 +231,8 @@ mod shutdown;
 
 mod connection;
 pub use crate::connection::Connection;
+#[cfg(any(feature = "tokio_socket", feature = "smol_socket"))]
+use crate::connection::DefaultSocket;
 
 mod errors;
 pub use crate::errors::NetlinkProtoError;
@@ -275,7 +277,7 @@ pub mod sys {
 ///
 /// Most of the time, users will want to spawn the `Connection` on an async
 /// runtime, and use the handle to send messages.
-#[cfg(feature = "tokio_socket")]
+#[cfg(any(feature = "tokio_socket", feature = "smol_socket"))]
 #[allow(clippy::type_complexity)]
 pub fn new_connection<T>(
     protocol: isize,
@@ -293,16 +295,16 @@ where
         + packet::NetlinkDeserializable
         + Unpin,
 {
-    new_connection_with_codec(protocol)
+    new_connection_with_codec::<T, NetlinkCodec>(protocol)
 }
 
 #[cfg_attr(
-    feature = "tokio_socket",
+    any(feature = "tokio_socket", feature = "smol_socket"),
     doc = "Variant of [`new_connection`] that allows specifying a socket type \
            to use for async handling"
 )]
 #[cfg_attr(
-    not(feature = "tokio_socket"),
+    not(any(feature = "tokio_socket", feature = "smol_socket")),
     doc = "Variant of `new_connection` that allows specifying a socket type \
            to use for async handling"
 )]
@@ -324,7 +326,7 @@ where
         + Unpin,
     S: sys::AsyncSocket,
 {
-    new_connection_with_codec(protocol)
+    new_connection_with_socket_and_codec::<T, S, NetlinkCodec>(protocol)
 }
 
 /// Create the sequence number counter shared by a connection and its handle.
@@ -335,18 +337,48 @@ fn new_sequence() -> Arc<AtomicU32> {
     Arc::new(AtomicU32::new(1))
 }
 
+#[cfg(any(feature = "tokio_socket", feature = "smol_socket"))]
 #[cfg_attr(
-    feature = "tokio_socket",
-    doc = "Variant of [`new_connection`] that allows specifying a socket type \
-           to use for async handling and a special codec"
+    any(feature = "tokio_socket", feature = "smol_socket"),
+    doc = "Variant of [`new_connection`] that allows specifying a codec"
 )]
 #[cfg_attr(
-    not(feature = "tokio_socket"),
-    doc = "Variant of `new_connection` that allows specifying a socket type \
-           to use for async handling and a special codec"
+    not(any(feature = "tokio_socket", feature = "smol_socket")),
+    doc = "Variant of `new_connection` that allows specifying a codec"
 )]
 #[allow(clippy::type_complexity)]
-pub fn new_connection_with_codec<T, S, C>(
+pub fn new_connection_with_codec<T, C>(
+    protocol: isize,
+) -> Result<
+    (
+        Connection<T, DefaultSocket, C>,
+        ConnectionHandle<T>,
+        NetlinkUnsolicitedStream<T>,
+    ),
+    NetlinkProtoError,
+>
+where
+    T: Debug
+        + packet::NetlinkMessagePayload
+        + packet::NetlinkDeserializable
+        + Unpin,
+    C: NetlinkMessageCodec,
+{
+    new_connection_with_socket_and_codec::<T, DefaultSocket, C>(protocol)
+}
+
+#[cfg_attr(
+    any(feature = "tokio_socket", feature = "smol_socket"),
+    doc = "Variant of [`new_connection`] that allows specifying a socket type \
+           and a special codec"
+)]
+#[cfg_attr(
+    not(any(feature = "tokio_socket", feature = "smol_socket")),
+    doc = "Variant of `new_connection` that allows specifying a socket type \
+           and a special codec"
+)]
+#[allow(clippy::type_complexity)]
+pub fn new_connection_with_socket_and_codec<T, S, C>(
     protocol: isize,
 ) -> Result<
     (
@@ -389,14 +421,40 @@ where
 }
 
 #[cfg_attr(
-    feature = "tokio_socket",
-    doc = "Variant of [`new_connection`] that allows specifying a socket type \
-           to use for async handling, a special codec and a socket"
+    any(feature = "tokio_socket", feature = "smol_socket"),
+    doc = "Variant of [`new_connection`] that takes an existing socket"
 )]
 #[cfg_attr(
-    not(feature = "tokio_socket"),
-    doc = "Variant of `new_connection` that allows specifying a socket type \
-           to use for async handling, a special codec and a socket"
+    not(any(feature = "tokio_socket", feature = "smol_socket")),
+    doc = "Variant of `new_connection` that takes an existing socket"
+)]
+#[allow(clippy::type_complexity)]
+pub fn from_socket<T, S>(
+    socket: S,
+) -> (
+    Connection<T, S>,
+    ConnectionHandle<T>,
+    NetlinkUnsolicitedStream<T>,
+)
+where
+    T: Debug
+        + packet::NetlinkMessagePayload
+        + packet::NetlinkDeserializable
+        + Unpin,
+    S: sys::AsyncSocket,
+{
+    from_socket_with_codec::<T, S, NetlinkCodec>(socket)
+}
+
+#[cfg_attr(
+    any(feature = "tokio_socket", feature = "smol_socket"),
+    doc = "Variant of [`new_connection`] that takes an existing socket and a \
+           special codec"
+)]
+#[cfg_attr(
+    not(any(feature = "tokio_socket", feature = "smol_socket")),
+    doc = "Variant of `new_connection` that takes an existing socket and a \
+           special codec"
 )]
 #[allow(clippy::type_complexity)]
 pub fn from_socket_with_codec<T, S, C>(
