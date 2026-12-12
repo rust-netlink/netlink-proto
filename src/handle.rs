@@ -17,7 +17,7 @@ use netlink_packet_core::{
 };
 
 use crate::{
-    NetlinkMessageCodec, NetlinkResponseStream, Request,
+    NetlinkMessageCodec, NetlinkResponseStream, Request, RequestToken,
     errors::NetlinkProtoError,
     protocol::OutgoingMessage,
     shutdown::{Closed, Shared},
@@ -47,6 +47,7 @@ where
     requests_tx: UnboundedSender<Request<T>>,
     shared: Arc<Shared>,
     sequence: Arc<AtomicU32>,
+    cancellations_tx: UnboundedSender<RequestToken>,
     encode: fn(&NetlinkMessage<T>, &mut Vec<u8>) -> Result<(), EncodeError>,
 }
 
@@ -89,6 +90,7 @@ where
 {
     pub(crate) fn new<C>(
         requests_tx: UnboundedSender<Request<T>>,
+        cancellations_tx: UnboundedSender<RequestToken>,
         shared: Arc<Shared>,
         sequence: Arc<AtomicU32>,
     ) -> Self
@@ -99,6 +101,7 @@ where
             requests_tx,
             shared,
             sequence,
+            cancellations_tx,
             encode: encode_with::<T, C>,
         }
     }
@@ -259,13 +262,21 @@ where
                 expects_response,
             });
         }
+        let token = RequestToken::new();
         let request = Request {
             metadata,
             messages: outgoing.into_boxed_slice(),
             destination,
-            token: Arc::new(()),
+            token: token.clone(),
         };
-        Ok((request, NetlinkResponseStream::new(response)))
+        Ok((
+            request,
+            NetlinkResponseStream::new(
+                response,
+                token,
+                self.cancellations_tx.clone(),
+            ),
+        ))
     }
 
     fn send_request(
@@ -307,8 +318,8 @@ mod tests {
 
     use super::{ConnectionHandle, next_sequence};
     use crate::{
-        NetlinkMessageCodec, Request, new_sequence, shutdown::Shared,
-        sys::SocketAddr,
+        NetlinkMessageCodec, Request, RequestToken, new_sequence,
+        shutdown::Shared, sys::SocketAddr,
     };
 
     #[derive(Debug)]
@@ -370,8 +381,10 @@ mod tests {
     #[test]
     fn first_request_uses_non_zero_sequence_number() {
         let (tx, mut rx) = unbounded::<Request<Fake>>();
+        let (cancellations_tx, _) = unbounded::<RequestToken>();
         let handle = ConnectionHandle::<Fake>::new::<NoopCodec>(
             tx,
+            cancellations_tx,
             Arc::new(Shared::new()),
             new_sequence(),
         );
@@ -390,8 +403,10 @@ mod tests {
     #[test]
     fn closed_future_does_not_borrow_the_handle() {
         let (tx, _rx) = unbounded::<Request<Fake>>();
+        let (cancellations_tx, _) = unbounded::<RequestToken>();
         let handle = ConnectionHandle::<Fake>::new::<NoopCodec>(
             tx,
+            cancellations_tx,
             Arc::new(Shared::new()),
             new_sequence(),
         );
@@ -399,5 +414,35 @@ mod tests {
         let closed = handle.closed();
         drop(handle);
         drop(closed);
+    }
+
+    #[test]
+    fn dropping_response_stream_sends_cancellation() {
+        let (tx, mut rx) = unbounded::<Request<Fake>>();
+        let (cancellations_tx, mut cancellations_rx) =
+            unbounded::<RequestToken>();
+        let handle = ConnectionHandle::<Fake>::new::<NoopCodec>(
+            tx,
+            cancellations_tx,
+            Arc::new(Shared::new()),
+            new_sequence(),
+        );
+
+        let response = handle
+            .request(
+                NetlinkMessage::new(
+                    NetlinkHeader::default(),
+                    NetlinkPayload::InnerMessage(Fake),
+                ),
+                SocketAddr::new(0, 0),
+            )
+            .unwrap();
+        let request = rx.try_recv().unwrap();
+        assert!(cancellations_rx.try_recv().is_err());
+
+        drop(response);
+
+        let cancelled = cancellations_rx.try_recv().unwrap();
+        assert!(cancelled.is_same_request(&request.token));
     }
 }

@@ -5,11 +5,11 @@ use std::{
     task::{Context, Poll},
 };
 
-use futures_channel::mpsc::UnboundedReceiver;
+use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures_util::stream::{FusedStream, Stream};
 use netlink_packet_core::NetlinkMessage;
 
-use crate::{NetlinkProtoError, sys::SocketAddr};
+use crate::{NetlinkProtoError, RequestToken, sys::SocketAddr};
 
 /// A stream of unsolicited messages received from a netlink connection.
 ///
@@ -57,10 +57,14 @@ impl<T> FusedStream for NetlinkUnsolicitedStream<T> {
 /// [`ConnectionHandle`](crate::ConnectionHandle).
 ///
 /// This type hides the underlying channel implementation so that the crate can
-/// change it without breaking the public API.
+/// change it without breaking the public API. Dropping the stream cancels the
+/// pending request; responses that are already queued can still be read after
+/// calling [`NetlinkResponseStream::close`].
 #[derive(Debug)]
 pub struct NetlinkResponseStream<T> {
     receiver: UnboundedReceiver<Result<NetlinkMessage<T>, NetlinkProtoError>>,
+    token: RequestToken,
+    cancellations_tx: UnboundedSender<RequestToken>,
 }
 
 impl<T> NetlinkResponseStream<T> {
@@ -68,8 +72,31 @@ impl<T> NetlinkResponseStream<T> {
         receiver: UnboundedReceiver<
             Result<NetlinkMessage<T>, NetlinkProtoError>,
         >,
+        token: RequestToken,
+        cancellations_tx: UnboundedSender<RequestToken>,
     ) -> Self {
-        Self { receiver }
+        Self {
+            receiver,
+            token,
+            cancellations_tx,
+        }
+    }
+
+    /// Close the receiving half of the stream and cancel the pending request.
+    ///
+    /// Messages that are already queued can still be read until the stream is
+    /// drained. Dropping the stream has the same effect.
+    pub fn close(&mut self) {
+        self.receiver.close();
+        if self.token.cancel() {
+            let _ = self.cancellations_tx.unbounded_send(self.token.clone());
+        }
+    }
+}
+
+impl<T> Drop for NetlinkResponseStream<T> {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 

@@ -17,7 +17,7 @@ use netlink_packet_core::{
 };
 
 use crate::{
-    NetlinkProtoError, Protocol, Request, Response,
+    NetlinkProtoError, Protocol, Request, RequestToken, Response,
     codecs::{NetlinkCodec, NetlinkMessageCodec},
     framed::NetlinkFramed,
     shutdown::Shared,
@@ -57,6 +57,8 @@ where
     >,
     /// Channel used by the user to pass requests to the connection.
     requests_rx: Option<UnboundedReceiver<Request<T>>>,
+    /// Requests whose response stream was closed before a reply arrived.
+    cancellations_rx: Option<UnboundedReceiver<RequestToken>>,
     /// Channel used to transmit to the ConnectionHandle the unsolicited
     /// messages received from the socket (multicast messages for instance).
     unsolicited_messages_tx:
@@ -76,6 +78,7 @@ where
 {
     pub(crate) fn new(
         requests_rx: UnboundedReceiver<Request<T>>,
+        cancellations_rx: UnboundedReceiver<RequestToken>,
         unsolicited_messages_tx: UnboundedSender<(
             NetlinkMessage<T>,
             SocketAddr,
@@ -88,6 +91,7 @@ where
             socket: NetlinkFramed::new(socket),
             protocol: Protocol::new(),
             requests_rx: Some(requests_rx),
+            cancellations_rx: Some(cancellations_rx),
             unsolicited_messages_tx: Some(unsolicited_messages_tx),
             shared,
             socket_closed: false,
@@ -274,6 +278,21 @@ where
         }
     }
 
+    pub(crate) fn poll_cancellations(&mut self, cx: &mut Context) {
+        trace!("poll_cancellations called");
+        if let Some(mut stream) = self.cancellations_rx.as_mut() {
+            loop {
+                match Pin::new(&mut stream).poll_next(cx) {
+                    Poll::Ready(Some(token)) => self.protocol.cancel(token),
+                    Poll::Ready(None) => break,
+                    Poll::Pending => return,
+                }
+            }
+            let _ = self.cancellations_rx.take();
+            trace!("no new cancellations poll_cancellations done");
+        }
+    }
+
     pub(crate) fn forward_unsolicited_messages(&mut self) {
         if self.unsolicited_messages_tx.is_none() {
             while let Some((message, source)) =
@@ -419,6 +438,7 @@ where
 {
     pub(crate) fn from_socket(
         requests_rx: UnboundedReceiver<Request<T>>,
+        cancellations_rx: UnboundedReceiver<RequestToken>,
         unsolicited_messages_tx: UnboundedSender<(
             NetlinkMessage<T>,
             SocketAddr,
@@ -430,6 +450,7 @@ where
             socket: NetlinkFramed::new(socket),
             protocol: Protocol::new(),
             requests_rx: Some(requests_rx),
+            cancellations_rx: Some(cancellations_rx),
             unsolicited_messages_tx: Some(unsolicited_messages_tx),
             shared,
             socket_closed: false,
@@ -465,6 +486,7 @@ where
 
         trace!("handling requests");
         pinned.poll_requests(cx);
+        pinned.poll_cancellations(cx);
 
         // Forward whatever was read before the failure, then stop. Requests
         // are polled first so that already-submitted ones are registered and

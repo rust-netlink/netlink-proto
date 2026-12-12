@@ -221,7 +221,7 @@ mod stream;
 pub use crate::stream::{NetlinkResponseStream, NetlinkUnsolicitedStream};
 
 mod protocol;
-pub(crate) use self::protocol::{Protocol, Response};
+pub(crate) use self::protocol::{Protocol, RequestToken, Response};
 pub(crate) type Request<T> = self::protocol::Request<
     UnboundedSender<
         Result<crate::packet::NetlinkMessage<T>, crate::NetlinkProtoError>,
@@ -365,13 +365,25 @@ where
     C: NetlinkMessageCodec,
 {
     let (requests_tx, requests_rx) = unbounded::<Request<T>>();
+    let (cancellations_tx, cancellations_rx) = unbounded::<RequestToken>();
     let (messages_tx, messages_rx) =
         unbounded::<(packet::NetlinkMessage<T>, sys::SocketAddr)>();
     let shared = Arc::new(shutdown::Shared::new());
     let sequence = new_sequence();
     Ok((
-        Connection::new(requests_rx, messages_tx, shared.clone(), protocol)?,
-        ConnectionHandle::<T>::new::<C>(requests_tx, shared, sequence),
+        Connection::new(
+            requests_rx,
+            cancellations_rx,
+            messages_tx,
+            shared.clone(),
+            protocol,
+        )?,
+        ConnectionHandle::<T>::new::<C>(
+            requests_tx,
+            cancellations_tx,
+            shared,
+            sequence,
+        ),
         NetlinkUnsolicitedStream::new(messages_rx),
     ))
 }
@@ -403,6 +415,7 @@ where
     C: NetlinkMessageCodec,
 {
     let (requests_tx, requests_rx) = unbounded::<Request<T>>();
+    let (cancellations_tx, cancellations_rx) = unbounded::<RequestToken>();
     let (messages_tx, messages_rx) =
         unbounded::<(packet::NetlinkMessage<T>, sys::SocketAddr)>();
     let shared = Arc::new(shutdown::Shared::new());
@@ -410,11 +423,17 @@ where
     (
         Connection::from_socket(
             requests_rx,
+            cancellations_rx,
             messages_tx,
             shared.clone(),
             socket,
         ),
-        ConnectionHandle::<T>::new::<C>(requests_tx, shared, sequence),
+        ConnectionHandle::<T>::new::<C>(
+            requests_tx,
+            cancellations_tx,
+            shared,
+            sequence,
+        ),
         NetlinkUnsolicitedStream::new(messages_rx),
     )
 }
