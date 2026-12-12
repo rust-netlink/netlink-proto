@@ -89,6 +89,9 @@ where
     pub fn closed(
         &self,
     ) -> impl Future<Output = Option<Arc<NetlinkProtoError>>> + use<T> {
+        // `use<>` is not allowed here because `T` is in scope; rustc
+        // requires every in-scope type parameter to be mentioned in the
+        // precise capture list.
         Closed::new(self.shared.clone())
     }
 
