@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 
-use std::{fmt::Debug, io};
+use std::fmt::Debug;
 
 use log::{error, trace};
 use netlink_packet_core::{
-    Emitable, EncodeError, NetlinkBuffer, NetlinkDeserializable,
+    DecodeError, Emitable, EncodeError, NetlinkBuffer, NetlinkDeserializable,
     NetlinkMessage, NetlinkMessagePayload,
 };
 
@@ -30,7 +30,7 @@ pub trait NetlinkMessageCodec {
     /// Decode message of given type from datagram payload
     ///
     /// There might be more than one message; this needs to be called until it
-    /// either returns `Ok(None)` or an error.
+    /// either returns `Ok(None)` or a `DecodeError`.
     ///
     /// On success, the returned tuple contains the message and the number of
     /// bytes consumed from the start of `src` (including any malformed
@@ -39,7 +39,7 @@ pub trait NetlinkMessageCodec {
     /// be discarded.
     fn decode<T>(
         src: &mut [u8],
-    ) -> io::Result<Option<(NetlinkMessage<T>, usize)>>
+    ) -> Result<Option<(NetlinkMessage<T>, usize)>, DecodeError>
     where
         T: NetlinkDeserializable + Debug;
 
@@ -61,7 +61,7 @@ pub struct NetlinkCodec {
 impl NetlinkMessageCodec for NetlinkCodec {
     fn decode<T>(
         src: &mut [u8],
-    ) -> io::Result<Option<(NetlinkMessage<T>, usize)>>
+    ) -> Result<Option<(NetlinkMessage<T>, usize)>, DecodeError>
     where
         T: NetlinkDeserializable + Debug,
     {
