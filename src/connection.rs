@@ -102,7 +102,13 @@ where
         self.forward_noop = value;
     }
 
-    /// Whether [`NetlinkPayload::Done`] should be forwarded to the handler.
+    /// Whether successful [`NetlinkPayload::Done`] messages should be
+    /// forwarded to the handler.
+    ///
+    /// A `Done` message carries the result of a multipart dump. Messages with
+    /// a nonzero code always report a failed dump and are therefore always
+    /// forwarded, even when this option is disabled. Enabling this option also
+    /// forwards successful dumps.
     pub fn set_forward_done(&mut self, value: bool) {
         self.forward_done = value;
     }
@@ -352,9 +358,12 @@ where
                     // dropping the last instance of that sender,
                     // hence closing the channel and signaling the
                     // handle that no more messages are expected.
-                    Done(_) => {
-                        if !self.forward_done {
-                            trace!("Not forwarding Done message to the handle");
+                    Done(done) => {
+                        if !self.forward_done && done.code == 0 {
+                            trace!(
+                                "Not forwarding successful Done message to the \
+                                handle"
+                            );
                             continue;
                         }
                     }
@@ -508,9 +517,9 @@ mod tests {
     use futures_util::StreamExt;
     use libc::NETLINK_ROUTE as NETLINK_ROUTE_RAW;
     use netlink_packet_core::{
-        DecodeError, Emitable, EncodeError, EncodeErrorKind, NLM_F_ACK,
-        NLM_F_REQUEST, NetlinkDeserializable, NetlinkHeader, NetlinkMessage,
-        NetlinkMessagePayload, NetlinkPayload,
+        DecodeError, DoneMessage, Emitable, EncodeError, EncodeErrorKind,
+        NLM_F_ACK, NLM_F_REQUEST, NetlinkDeserializable, NetlinkHeader,
+        NetlinkMessage, NetlinkMessagePayload, NetlinkPayload,
     };
     use netlink_sys::Socket;
     use tokio::time;
@@ -554,6 +563,33 @@ mod tests {
         );
         message.header.flags = NLM_F_REQUEST | NLM_F_ACK;
         message
+    }
+
+    fn done(code: i32) -> NetlinkMessage<Fake> {
+        let mut done = DoneMessage::default();
+        done.code = code;
+        NetlinkMessage::new(
+            NetlinkHeader::default(),
+            NetlinkPayload::Done(done),
+        )
+    }
+
+    fn forward_final_response(
+        response: NetlinkMessage<Fake>,
+        forward_done: bool,
+    ) -> Option<NetlinkMessage<Fake>> {
+        let (mut conn, _handle, _messages) =
+            new_connection::<Fake>(NETLINK_ROUTE).unwrap();
+        conn.set_forward_done(forward_done);
+
+        let (tx, mut rx) = futures_channel::mpsc::unbounded();
+        conn.protocol.incoming_responses.push_back(crate::Response {
+            done: true,
+            message: response,
+            metadata: tx,
+        });
+        conn.forward_responses();
+        rx.try_recv().ok().map(|item| item.unwrap())
     }
 
     /// A codec that fails to encode any message.
@@ -764,5 +800,30 @@ mod tests {
             matches!(error.as_deref(), Some(NetlinkProtoError::SocketIo(_))),
             "unexpected terminal error: {error:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn failed_done_is_forwarded_by_default() {
+        let message =
+            forward_final_response(done(-libc::EINVAL), false).unwrap();
+        assert!(matches!(
+            message.payload,
+            NetlinkPayload::Done(DoneMessage { code, .. })
+                if code == -libc::EINVAL
+        ));
+    }
+
+    #[tokio::test]
+    async fn successful_done_is_not_forwarded_by_default() {
+        assert!(forward_final_response(done(0), false).is_none());
+    }
+
+    #[tokio::test]
+    async fn successful_done_is_forwarded_when_enabled() {
+        let message = forward_final_response(done(0), true).unwrap();
+        assert!(matches!(
+            message.payload,
+            NetlinkPayload::Done(DoneMessage { code, .. }) if code == 0
+        ));
     }
 }

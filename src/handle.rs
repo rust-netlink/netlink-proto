@@ -98,8 +98,10 @@ where
     ///
     /// - **acknowledgments**: when an acknowledgment is received, the stream is
     ///   closed
-    /// - **end of dump messages**: similarly, upon receiving an "end of dump"
-    ///   message, the stream is closed
+    /// - **end of dump messages**: similarly, upon receiving a successful "end
+    ///   of dump" message, the stream is closed. An end-of-dump message
+    ///   reporting a dump failure is forwarded as the final item so that a
+    ///   truncated dump is not mistaken for a complete one.
     ///
     /// A response is expected for the request when the `NLM_F_REQUEST`,
     /// `NLM_F_ACK` or `NLM_F_ECHO` flag is set, like other netlink users such
