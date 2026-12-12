@@ -40,10 +40,10 @@
 //!     // - `handle` is a `Handle` to the `Connection`. We use it to send
 //!     //   netlink messages and receive responses to these messages.
 //!     //
-//!     // - `messages` is a channel receiver through which we receive
-//!     //   messages that we have not solicited, ie that are not
+//!     // - `messages` is a stream through which we receive messages
+//!     //   that we have not solicited, ie that are not
 //!     //   response to a request we made. In this example, we'll receive
-//!     //   the audit event through that channel.
+//!     //   the audit event through that stream.
 //!     let (conn, mut handle, mut messages) = new_connection(libc::NETLINK_AUDIT as isize)
 //!         .map_err(|e| format!("Failed to create a new netlink connection: {}", e))?;
 //!
@@ -217,6 +217,9 @@ pub use crate::codecs::{NetlinkCodec, NetlinkMessageCodec};
 mod framed;
 pub use crate::framed::NetlinkFramed;
 
+mod stream;
+pub use crate::stream::NetlinkMessageStream;
+
 mod protocol;
 pub(crate) use self::protocol::{Protocol, Response};
 pub(crate) type Request<T> = self::protocol::Request<
@@ -281,11 +284,7 @@ pub mod sys {
 pub fn new_connection<T>(
     protocol: isize,
 ) -> Result<
-    (
-        Connection<T>,
-        ConnectionHandle<T>,
-        UnboundedReceiver<(packet::NetlinkMessage<T>, sys::SocketAddr)>,
-    ),
+    (Connection<T>, ConnectionHandle<T>, NetlinkMessageStream<T>),
     NetlinkProtoError,
 >
 where
@@ -306,7 +305,7 @@ pub fn new_connection_with_socket<T, S>(
     (
         Connection<T, S>,
         ConnectionHandle<T>,
-        UnboundedReceiver<(packet::NetlinkMessage<T>, sys::SocketAddr)>,
+        NetlinkMessageStream<T>,
     ),
     NetlinkProtoError,
 >
@@ -337,7 +336,7 @@ pub fn new_connection_with_codec<T, S, C>(
     (
         Connection<T, S, C>,
         ConnectionHandle<T>,
-        UnboundedReceiver<(packet::NetlinkMessage<T>, sys::SocketAddr)>,
+        NetlinkMessageStream<T>,
     ),
     NetlinkProtoError,
 >
@@ -357,7 +356,7 @@ where
     Ok((
         Connection::new(requests_rx, messages_tx, shared.clone(), protocol)?,
         ConnectionHandle::<T>::new::<C>(requests_tx, shared, sequence),
-        messages_rx,
+        NetlinkMessageStream::new(messages_rx),
     ))
 }
 
@@ -369,7 +368,7 @@ pub fn from_socket_with_codec<T, S, C>(
 ) -> (
     Connection<T, S, C>,
     ConnectionHandle<T>,
-    UnboundedReceiver<(packet::NetlinkMessage<T>, sys::SocketAddr)>,
+    NetlinkMessageStream<T>,
 )
 where
     T: Debug
@@ -392,6 +391,6 @@ where
             socket,
         ),
         ConnectionHandle::<T>::new::<C>(requests_tx, shared, sequence),
-        messages_rx,
+        NetlinkMessageStream::new(messages_rx),
     )
 }
