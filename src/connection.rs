@@ -25,11 +25,11 @@ use crate::{
 };
 
 #[cfg(all(not(feature = "tokio_socket"), feature = "smol_socket"))]
-use netlink_sys::SmolSocket as DefaultSocket;
+pub(crate) use netlink_sys::SmolSocket as DefaultSocket;
 #[cfg(feature = "tokio_socket")]
-use netlink_sys::TokioSocket as DefaultSocket;
+pub(crate) use netlink_sys::TokioSocket as DefaultSocket;
 #[cfg(not(any(feature = "tokio_socket", feature = "smol_socket")))]
-type DefaultSocket = ();
+pub(crate) type DefaultSocket = ();
 
 /// Fallible connection to a netlink socket, running in the background.
 ///
