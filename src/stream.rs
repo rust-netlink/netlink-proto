@@ -16,11 +16,11 @@ use crate::{NetlinkProtoError, sys::SocketAddr};
 /// This type hides the underlying channel implementation so that the crate can
 /// change it without breaking the public API.
 #[derive(Debug)]
-pub struct NetlinkMessageStream<T> {
+pub struct NetlinkUnsolicitedStream<T> {
     receiver: UnboundedReceiver<(NetlinkMessage<T>, SocketAddr)>,
 }
 
-impl<T> NetlinkMessageStream<T> {
+impl<T> NetlinkUnsolicitedStream<T> {
     pub(crate) fn new(
         receiver: UnboundedReceiver<(NetlinkMessage<T>, SocketAddr)>,
     ) -> Self {
@@ -36,7 +36,7 @@ impl<T> NetlinkMessageStream<T> {
     }
 }
 
-impl<T> Stream for NetlinkMessageStream<T> {
+impl<T> Stream for NetlinkUnsolicitedStream<T> {
     type Item = (NetlinkMessage<T>, SocketAddr);
 
     fn poll_next(
@@ -47,7 +47,7 @@ impl<T> Stream for NetlinkMessageStream<T> {
     }
 }
 
-impl<T> FusedStream for NetlinkMessageStream<T> {
+impl<T> FusedStream for NetlinkUnsolicitedStream<T> {
     fn is_terminated(&self) -> bool {
         self.receiver.is_terminated()
     }

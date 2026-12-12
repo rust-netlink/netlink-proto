@@ -218,7 +218,7 @@ mod framed;
 pub use crate::framed::NetlinkFramed;
 
 mod stream;
-pub use crate::stream::{NetlinkMessageStream, NetlinkResponseStream};
+pub use crate::stream::{NetlinkResponseStream, NetlinkUnsolicitedStream};
 
 mod protocol;
 pub(crate) use self::protocol::{Protocol, Response};
@@ -280,7 +280,11 @@ pub mod sys {
 pub fn new_connection<T>(
     protocol: isize,
 ) -> Result<
-    (Connection<T>, ConnectionHandle<T>, NetlinkMessageStream<T>),
+    (
+        Connection<T>,
+        ConnectionHandle<T>,
+        NetlinkUnsolicitedStream<T>,
+    ),
     NetlinkProtoError,
 >
 where
@@ -309,7 +313,7 @@ pub fn new_connection_with_socket<T, S>(
     (
         Connection<T, S>,
         ConnectionHandle<T>,
-        NetlinkMessageStream<T>,
+        NetlinkUnsolicitedStream<T>,
     ),
     NetlinkProtoError,
 >
@@ -348,7 +352,7 @@ pub fn new_connection_with_codec<T, S, C>(
     (
         Connection<T, S, C>,
         ConnectionHandle<T>,
-        NetlinkMessageStream<T>,
+        NetlinkUnsolicitedStream<T>,
     ),
     NetlinkProtoError,
 >
@@ -368,7 +372,7 @@ where
     Ok((
         Connection::new(requests_rx, messages_tx, shared.clone(), protocol)?,
         ConnectionHandle::<T>::new::<C>(requests_tx, shared, sequence),
-        NetlinkMessageStream::new(messages_rx),
+        NetlinkUnsolicitedStream::new(messages_rx),
     ))
 }
 
@@ -388,7 +392,7 @@ pub fn from_socket_with_codec<T, S, C>(
 ) -> (
     Connection<T, S, C>,
     ConnectionHandle<T>,
-    NetlinkMessageStream<T>,
+    NetlinkUnsolicitedStream<T>,
 )
 where
     T: Debug
@@ -411,6 +415,6 @@ where
             socket,
         ),
         ConnectionHandle::<T>::new::<C>(requests_tx, shared, sequence),
-        NetlinkMessageStream::new(messages_rx),
+        NetlinkUnsolicitedStream::new(messages_rx),
     )
 }
