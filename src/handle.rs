@@ -29,6 +29,7 @@ use crate::{
 /// [`ConnectionHandle::request_batch_with_expectation`] should be delivered
 /// through the returned stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ReplyExpectation {
     /// Wait for the response of the message.
     Expected,
