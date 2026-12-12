@@ -523,8 +523,9 @@ where
     fn drop(&mut self) {
         // If the future is dropped before completing (for instance because
         // the task was aborted), make sure `ConnectionHandle::closed` does not
-        // hang forever.
-        self.shared.set_closed(None);
+        // hang forever and reports why the connection stopped.
+        self.shared
+            .set_closed(Some(NetlinkProtoError::ConnectionClosed));
     }
 }
 
@@ -789,9 +790,9 @@ mod tests {
         );
         assert!(stream.next().await.is_none());
 
-        let error = handle.closed().await;
+        let error = handle.closed().await.unwrap_err();
         assert!(
-            matches!(error.as_deref(), Some(NetlinkProtoError::SocketIo(_))),
+            matches!(error.as_ref(), NetlinkProtoError::SocketIo(_)),
             "unexpected terminal error: {error:?}"
         );
 
@@ -817,11 +818,25 @@ mod tests {
 
         assert!(messages.next().await.is_none());
 
-        let error = handle.closed().await;
+        let error = handle.closed().await.unwrap_err();
         assert!(
-            matches!(error.as_deref(), Some(NetlinkProtoError::SocketIo(_))),
+            matches!(error.as_ref(), NetlinkProtoError::SocketIo(_)),
             "unexpected terminal error: {error:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn dropping_connection_reports_connection_closed() {
+        let (conn, handle, _messages) =
+            new_connection::<Fake>(NETLINK_ROUTE).unwrap();
+
+        drop(conn);
+
+        let error = handle.closed().await.unwrap_err();
+        assert!(matches!(
+            error.as_ref(),
+            NetlinkProtoError::ConnectionClosed
+        ));
     }
 
     #[tokio::test]

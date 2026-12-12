@@ -64,7 +64,7 @@ impl Shared {
     fn poll_closed(
         &self,
         cx: &mut Context<'_>,
-    ) -> Poll<Option<Arc<NetlinkProtoError>>> {
+    ) -> Poll<Result<(), Arc<NetlinkProtoError>>> {
         let mut state = self.lock();
         match &state.terminal {
             Terminal::Running => {
@@ -74,7 +74,9 @@ impl Shared {
                 }
                 Poll::Pending
             }
-            Terminal::Closed { error } => Poll::Ready(error.clone()),
+            Terminal::Closed { error } => {
+                Poll::Ready(error.clone().map_or(Ok(()), Err))
+            }
         }
     }
 
@@ -94,8 +96,8 @@ impl Shared {
 
 /// Future completed once the connection has terminated.
 ///
-/// It resolves to the terminal error, or `None` if the connection shut down
-/// cleanly (or was dropped without completing).
+/// It resolves to the terminal error, or `Ok(())` if the connection shut down
+/// cleanly.
 pub(crate) struct Closed {
     shared: Arc<Shared>,
 }
@@ -107,7 +109,7 @@ impl Closed {
 }
 
 impl Future for Closed {
-    type Output = Option<Arc<NetlinkProtoError>>;
+    type Output = Result<(), Arc<NetlinkProtoError>>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         self.shared.poll_closed(cx)

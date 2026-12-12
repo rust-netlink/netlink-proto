@@ -108,12 +108,11 @@ where
 
     /// A future that completes once the connection has terminated.
     ///
-    /// It resolves to the error that caused the connection to stop, or `None`
-    /// if the connection shut down cleanly (or was dropped without
-    /// completing).
+    /// It resolves to the error that caused the connection to stop, or
+    /// `Ok(())` if the connection shut down cleanly.
     pub fn closed(
         &self,
-    ) -> impl Future<Output = Option<Arc<NetlinkProtoError>>> + use<T> {
+    ) -> impl Future<Output = Result<(), Arc<NetlinkProtoError>>> + use<T> {
         // `use<>` is not allowed here because `T` is in scope; rustc
         // requires every in-scope type parameter to be mentioned in the
         // precise capture list.
