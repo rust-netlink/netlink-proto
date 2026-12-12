@@ -38,14 +38,14 @@ pub trait NetlinkMessageCodec {
     /// buffer by that amount. `Ok(None)` means the rest of the datagram should
     /// be discarded.
     fn decode<T>(
-        src: &mut [u8],
+        src: &[u8],
     ) -> Result<Option<(NetlinkMessage<T>, usize)>, DecodeError>
     where
         T: NetlinkDeserializable + Debug;
 
     /// Encode message to (datagram) buffer
     fn encode<T>(
-        msg: NetlinkMessage<T>,
+        msg: &NetlinkMessage<T>,
         buf: &mut Vec<u8>,
     ) -> Result<(), EncodeError>
     where
@@ -60,7 +60,7 @@ pub struct NetlinkCodec {
 
 impl NetlinkMessageCodec for NetlinkCodec {
     fn decode<T>(
-        src: &mut [u8],
+        src: &[u8],
     ) -> Result<Option<(NetlinkMessage<T>, usize)>, DecodeError>
     where
         T: NetlinkDeserializable + Debug,
@@ -129,7 +129,7 @@ impl NetlinkMessageCodec for NetlinkCodec {
     }
 
     fn encode<T>(
-        msg: NetlinkMessage<T>,
+        msg: &NetlinkMessage<T>,
         buf: &mut Vec<u8>,
     ) -> Result<(), EncodeError>
     where
@@ -185,15 +185,15 @@ mod tests {
         );
 
         let mut buffer = Vec::new();
-        NetlinkCodec::encode(message, &mut buffer).unwrap();
+        NetlinkCodec::encode(&message, &mut buffer).unwrap();
         assert_eq!(buffer.len(), 19);
         let header = NetlinkBuffer::new(buffer.as_slice()).unwrap();
         assert_eq!(header.length(), 19);
         assert_eq!(header.message_type(), 42);
 
-        let mut source = buffer.clone();
+        let source = buffer.clone();
         let (decoded, consumed) =
-            NetlinkCodec::decode::<Fake>(&mut source).unwrap().unwrap();
+            NetlinkCodec::decode::<Fake>(&source).unwrap().unwrap();
         assert_eq!(decoded.payload, NetlinkPayload::InnerMessage(Fake));
         assert_eq!(consumed, buffer.len());
     }
@@ -206,7 +206,7 @@ mod tests {
         );
 
         let mut first = Vec::new();
-        NetlinkCodec::encode(message, &mut first).unwrap();
+        NetlinkCodec::encode(&message, &mut first).unwrap();
         assert_ne!(first.len() % NLMSG_ALIGNTO, 0);
 
         let second: NetlinkMessage<Fake> = NetlinkMessage::new(
@@ -217,14 +217,14 @@ mod tests {
         let padding =
             (NLMSG_ALIGNTO - first.len() % NLMSG_ALIGNTO) % NLMSG_ALIGNTO;
         datagram.resize(datagram.len() + padding, 0);
-        NetlinkCodec::encode(second, &mut datagram).unwrap();
+        NetlinkCodec::encode(&second, &mut datagram).unwrap();
 
-        let mut source = datagram.clone();
+        let source = datagram.clone();
         let (decoded, consumed) =
-            NetlinkCodec::decode::<Fake>(&mut source).unwrap().unwrap();
+            NetlinkCodec::decode::<Fake>(&source).unwrap().unwrap();
         assert_eq!(decoded.payload, NetlinkPayload::InnerMessage(Fake));
         let (decoded, consumed_tail) =
-            NetlinkCodec::decode::<Fake>(&mut source[consumed..])
+            NetlinkCodec::decode::<Fake>(&source[consumed..])
                 .unwrap()
                 .unwrap();
         assert_eq!(decoded.payload, NetlinkPayload::InnerMessage(Fake));
@@ -235,15 +235,15 @@ mod tests {
     fn decode_rejects_invalid_length_without_panicking() {
         let mut bytes = vec![0u8; 16];
         bytes[0] = 0x04;
-        let mut source = bytes;
-        let decoded = NetlinkCodec::decode::<Fake>(&mut source).unwrap();
+        let source = bytes;
+        let decoded = NetlinkCodec::decode::<Fake>(&source).unwrap();
         assert!(decoded.is_none());
     }
 
     #[test]
     fn decode_rejects_truncated_header_without_panicking() {
-        let mut source = vec![0x28, 0x00];
-        let decoded = NetlinkCodec::decode::<Fake>(&mut source).unwrap();
+        let source = vec![0x28, 0x00];
+        let decoded = NetlinkCodec::decode::<Fake>(&source).unwrap();
         assert!(decoded.is_none());
     }
 
@@ -270,7 +270,7 @@ mod tests {
             NetlinkPayload::InnerMessage(Bad),
         );
         let mut buffer = vec![0xaa];
-        NetlinkCodec::encode(message, &mut buffer).unwrap_err();
+        NetlinkCodec::encode(&message, &mut buffer).unwrap_err();
         assert_eq!(buffer, vec![0xaa]);
     }
 
@@ -300,7 +300,7 @@ mod tests {
         );
 
         let mut buffer = vec![0xaa];
-        let error = NetlinkCodec::encode(message, &mut buffer).unwrap_err();
+        let error = NetlinkCodec::encode(&message, &mut buffer).unwrap_err();
         assert!(error.is_too_large(), "unexpected error: {error}");
         assert_eq!(buffer, vec![0xaa]);
     }
