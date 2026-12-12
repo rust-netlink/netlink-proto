@@ -61,6 +61,28 @@ where
     C::encode(message, buffer)
 }
 
+fn next_sequence(sequence: &AtomicU32) -> u32 {
+    loop {
+        let current = sequence.load(Ordering::Relaxed);
+        let next = match current {
+            0 | u32::MAX => 1,
+            _ => current + 1,
+        };
+        if sequence
+            .compare_exchange_weak(
+                current,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            )
+            .is_ok()
+            && current != 0
+        {
+            return current;
+        }
+    }
+}
+
 impl<T> ConnectionHandle<T>
 where
     T: Debug + NetlinkMessagePayload,
@@ -225,7 +247,7 @@ where
             unbounded::<Result<NetlinkMessage<T>, NetlinkProtoError>>();
         let mut outgoing = Vec::new();
         for (mut message, expects_response) in messages {
-            let sequence_number = self.sequence.fetch_add(1, Ordering::Relaxed);
+            let sequence_number = next_sequence(&self.sequence);
             message.header.sequence_number = sequence_number;
             let expecting_ack = message.header.flags & NLM_F_ACK == NLM_F_ACK;
             let mut buffer = Vec::new();
@@ -271,7 +293,10 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::{fmt::Debug, sync::Arc};
+    use std::{
+        fmt::Debug,
+        sync::{Arc, atomic::AtomicU32},
+    };
 
     use futures_channel::mpsc::unbounded;
     use netlink_packet_core::{
@@ -280,7 +305,7 @@ mod tests {
         NetlinkMessagePayload, NetlinkPayload,
     };
 
-    use super::ConnectionHandle;
+    use super::{ConnectionHandle, next_sequence};
     use crate::{
         NetlinkMessageCodec, Request, new_sequence, shutdown::Shared,
         sys::SocketAddr,
@@ -332,6 +357,14 @@ mod tests {
         {
             Ok(())
         }
+    }
+
+    #[test]
+    fn sequence_wraps_from_max_to_one() {
+        let sequence = AtomicU32::new(u32::MAX);
+        assert_eq!(next_sequence(&sequence), u32::MAX);
+        assert_eq!(next_sequence(&sequence), 1);
+        assert_eq!(next_sequence(&sequence), 2);
     }
 
     #[test]
