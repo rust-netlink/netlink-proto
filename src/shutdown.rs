@@ -98,6 +98,7 @@ impl Shared {
 ///
 /// It resolves to the terminal error, or `Ok(())` if the connection shut down
 /// cleanly.
+#[derive(Debug)]
 pub(crate) struct Closed {
     shared: Arc<Shared>,
 }

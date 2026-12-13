@@ -249,7 +249,9 @@ mod errors;
 pub use crate::errors::NetlinkProtoError;
 
 mod handle;
-pub use crate::handle::{ConnectionHandle, ReplyExpectation};
+pub use crate::handle::{
+    ConnectionClosedFuture, ConnectionHandle, ReplyExpectation,
+};
 
 use futures_channel::mpsc::{UnboundedSender, unbounded};
 use std::{
