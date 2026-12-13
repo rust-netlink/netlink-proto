@@ -535,7 +535,9 @@ where
 mod tests {
     use std::{
         fmt::Debug,
+        future::Future,
         io,
+        pin::Pin,
         task::{Context, Poll},
     };
 
@@ -728,6 +730,71 @@ mod tests {
         }
     }
 
+    /// A socket that accepts outgoing messages but never receives any.
+    struct PendingSocket {
+        inner: Socket,
+    }
+
+    impl AsyncSocket for PendingSocket {
+        fn socket_ref(&self) -> &Socket {
+            &self.inner
+        }
+
+        fn new(protocol: isize) -> io::Result<Self> {
+            Ok(Self {
+                inner: Socket::new(protocol)?,
+            })
+        }
+
+        fn poll_send(
+            &self,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_send_to(
+            &self,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+            _addr: &SocketAddr,
+        ) -> Poll<io::Result<usize>> {
+            Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_recv(
+            &self,
+            _cx: &mut Context<'_>,
+            _buf: &mut [u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Pending
+        }
+
+        fn poll_recv_from(
+            &self,
+            _cx: &mut Context<'_>,
+            _buf: &mut [u8],
+        ) -> Poll<io::Result<(usize, SocketAddr)>> {
+            Poll::Pending
+        }
+
+        fn poll_recv_from_full(
+            &self,
+            _cx: &mut Context<'_>,
+        ) -> Poll<io::Result<(Vec<u8>, SocketAddr)>> {
+            Poll::Pending
+        }
+    }
+
+    fn poll_once(
+        conn: &mut crate::Connection<Fake, PendingSocket, crate::NetlinkCodec>,
+    ) {
+        let waker = futures_util::task::noop_waker();
+        let mut cx = Context::from_waker(&waker);
+        let _ = Pin::new(conn).poll(&mut cx);
+    }
+
     #[tokio::test]
     async fn connection_is_closed() {
         let (conn, _, _) = new_connection::<Fake>(NETLINK_ROUTE).unwrap();
@@ -825,6 +892,31 @@ mod tests {
             matches!(error.as_ref(), NetlinkProtoError::SocketIo(_)),
             "unexpected terminal error: {error:?}"
         );
+    }
+
+    #[test]
+    fn dropping_response_stream_cancels_pending_request() {
+        let (mut conn, handle, _messages) =
+            from_socket_with_codec::<Fake, PendingSocket, crate::NetlinkCodec>(
+                PendingSocket::new(NETLINK_ROUTE).unwrap(),
+            );
+
+        let response =
+            handle.request(request(), SocketAddr::new(0, 0)).unwrap();
+        poll_once(&mut conn);
+        assert_eq!(conn.protocol.pending_request_count(), 1);
+
+        drop(response);
+        poll_once(&mut conn);
+        assert_eq!(conn.protocol.pending_request_count(), 0);
+
+        // A reply that arrives after cancellation can no longer be matched to
+        // the dropped stream and is forwarded as an unsolicited message.
+        let mut reply = request();
+        reply.header.sequence_number = 1;
+        conn.protocol.handle_message(reply, SocketAddr::new(0, 0));
+        assert!(conn.protocol.incoming_responses.is_empty());
+        assert_eq!(conn.protocol.incoming_requests.len(), 1);
     }
 
     #[tokio::test]

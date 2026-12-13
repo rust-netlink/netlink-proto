@@ -57,9 +57,21 @@ impl<T> FusedStream for NetlinkUnsolicitedStream<T> {
 /// [`ConnectionHandle`](crate::ConnectionHandle).
 ///
 /// This type hides the underlying channel implementation so that the crate can
-/// change it without breaking the public API. Dropping the stream cancels the
-/// pending request; responses that are already queued can still be read after
-/// calling [`NetlinkResponseStream::close`].
+/// change it without breaking the public API.
+///
+/// # Cancellation
+///
+/// Calling [`NetlinkResponseStream::close`] or dropping the stream cancels the
+/// pending request: the connection stops tracking it instead of retaining it
+/// until a reply arrives or the connection terminates. The request may already
+/// have been sent, in which case it is not withdrawn from the destination. A
+/// reply that arrives after the cancellation has been processed can no longer
+/// be matched to this stream and is forwarded to the unsolicited message
+/// stream instead.
+///
+/// Responses that are already queued can still be read after calling
+/// [`NetlinkResponseStream::close`], until the stream is drained. Dropping the
+/// stream discards them.
 #[derive(Debug)]
 pub struct NetlinkResponseStream<T> {
     receiver: UnboundedReceiver<Result<NetlinkMessage<T>, NetlinkProtoError>>,
@@ -84,8 +96,11 @@ impl<T> NetlinkResponseStream<T> {
 
     /// Close the receiving half of the stream and cancel the pending request.
     ///
-    /// Messages that are already queued can still be read until the stream is
-    /// drained. Dropping the stream has the same effect.
+    /// Cancellation only stops the connection from tracking the request; a
+    /// request that has not been sent yet is still sent. Messages that are
+    /// already queued can still be read until the stream is drained. Dropping
+    /// the stream has the same effect, except that queued messages are
+    /// discarded.
     pub fn close(&mut self) {
         self.receiver.close();
         if self.token.cancel() {

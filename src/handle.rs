@@ -132,7 +132,9 @@ where
     /// A response is expected for the request when the `NLM_F_REQUEST`,
     /// `NLM_F_ACK` or `NLM_F_ECHO` flag is set, like other netlink users such
     /// as `iproute2`. If the destination never sends a reply, the returned
-    /// stream never closes. Use
+    /// stream never closes unless it is dropped or closed. Dropping or closing
+    /// the stream stops the connection from tracking the pending request; the
+    /// request itself is still sent if it has not been sent yet. Use
     /// [`ConnectionHandle::request_batch_with_expectation`] to explicitly
     /// describe whether a response is expected for each message.
     ///
@@ -157,6 +159,10 @@ where
     /// instance the NfNetlink `BATCH_BEGIN` and `BATCH_END` messages on
     /// kernels older than 6.10): use
     /// [`ConnectionHandle::request_batch_with_expectation`] for these.
+    ///
+    /// Dropping or closing the returned stream stops the connection from
+    /// tracking the pending request, as described for
+    /// [`NetlinkResponseStream`].
     ///
     /// This method can be used to send NfNetlink messages in batches.
     pub fn request_batch<I>(
@@ -195,6 +201,10 @@ where
     /// destination, such as the NfNetlink `BATCH_BEGIN` and `BATCH_END`
     /// messages on kernels older than 6.10, while still expecting responses
     /// for the other messages of the batch.
+    ///
+    /// Dropping or closing the returned stream stops the connection from
+    /// tracking the pending request, as described for
+    /// [`NetlinkResponseStream`].
     pub fn request_batch_with_expectation<I>(
         &self,
         messages: I,
