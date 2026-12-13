@@ -26,7 +26,7 @@ const ENOBUFS: i32 = 105;
 const NLMSG_OVERRUN: u16 = 4;
 
 /// A framed netlink socket using the fallible encoding API.
-pub struct NetlinkFramed<T, S, C> {
+pub(crate) struct NetlinkFramed<T, S, C> {
     socket: S,
     // see https://doc.rust-lang.org/nomicon/phantom-data.html
     // "invariant" seems like the safe choice; using `fn(T) -> T`
@@ -231,7 +231,7 @@ impl<T, S, C> NetlinkFramed<T, S, C> {
     }
 
     /// Create a new `NetlinkFramed` backed by the given socket and codec.
-    pub fn new(socket: S) -> Self {
+    pub(crate) fn new(socket: S) -> Self {
         Self {
             socket,
             msg_type: PhantomData,
@@ -253,7 +253,7 @@ impl<T, S, C> NetlinkFramed<T, S, C> {
     /// Care should be taken to not tamper with the underlying stream of data
     /// coming in as it may corrupt the stream of frames otherwise being worked
     /// with.
-    pub fn get_ref(&self) -> &S {
+    pub(crate) fn get_ref(&self) -> &S {
         &self.socket
     }
 
@@ -264,12 +264,7 @@ impl<T, S, C> NetlinkFramed<T, S, C> {
     /// Care should be taken to not tamper with the underlying stream of data
     /// coming in as it may corrupt the stream of frames otherwise being worked
     /// with.
-    pub fn get_mut(&mut self) -> &mut S {
+    pub(crate) fn get_mut(&mut self) -> &mut S {
         &mut self.socket
-    }
-
-    /// Consume this framed socket and return the underlying socket.
-    pub fn into_inner(self) -> S {
-        self.socket
     }
 }
