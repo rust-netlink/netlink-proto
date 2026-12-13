@@ -401,7 +401,7 @@ where
                     // because only the user knows how they want to
                     // handle them.
                     Error(err_msg) => {
-                        if err_msg.code.is_none() && !self.forward_ack {
+                        if err_msg.code == 0 && !self.forward_ack {
                             trace!("Not forwarding Ack message to the handle");
                             continue;
                         }
@@ -565,9 +565,9 @@ mod tests {
     use futures_util::StreamExt;
     use libc::NETLINK_ROUTE as NETLINK_ROUTE_RAW;
     use netlink_packet_core::{
-        DecodeError, DoneMessage, Emitable, EncodeError, EncodeErrorKind,
-        NLM_F_ACK, NLM_F_REQUEST, NetlinkDeserializable, NetlinkHeader,
-        NetlinkMessage, NetlinkMessagePayload, NetlinkPayload,
+        DecodeError, DoneMessage, EmitWriter, Emitable, EncodeError,
+        EncodeErrorKind, NLM_F_ACK, NLM_F_REQUEST, NetlinkDeserializable,
+        NetlinkHeader, NetlinkMessage, NetlinkMessagePayload, NetlinkPayload,
     };
     use netlink_sys::Socket;
     use tokio::time;
@@ -584,7 +584,10 @@ mod tests {
     struct Fake;
 
     impl Emitable for Fake {
-        fn emit_value(&self, _out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        fn emit_value(
+            &self,
+            _out: &mut EmitWriter<'_>,
+        ) -> Result<(), EncodeError> {
             Ok(())
         }
     }

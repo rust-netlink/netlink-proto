@@ -126,6 +126,7 @@
 //! use netlink_packet_core::{
 //!     DecodeError,
 //!     Emitable,
+//!     EmitWriter,
 //!     EncodeError,
 //!     NetlinkDeserializable,
 //!     NetlinkHeader,
@@ -155,7 +156,10 @@
 //! }
 //!
 //! impl Emitable for RawRouteMessage {
-//!     fn emit_value(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+//!     fn emit_value(
+//!         &self,
+//!         out: &mut EmitWriter<'_>,
+//!     ) -> Result<(), EncodeError> {
 //!         out.extend_from_slice(&self.payload);
 //!         Ok(())
 //!     }
