@@ -3,10 +3,12 @@
 use std::{
     fmt::Debug,
     future::Future,
+    pin::Pin,
     sync::{
         Arc,
         atomic::{AtomicU32, Ordering},
     },
+    task::{Context, Poll},
 };
 
 use futures_channel::mpsc::{UnboundedSender, unbounded};
@@ -36,6 +38,32 @@ pub enum ReplyExpectation {
     /// error messages, is forwarded to the unsolicited messages stream
     /// instead of the stream returned by the request.
     NotExpected,
+}
+
+/// A future returned by [`ConnectionHandle::closed`].
+///
+/// It resolves to the error that caused the connection to stop, or `Ok(())`
+/// if the connection shut down cleanly.
+#[derive(Debug)]
+#[must_use = "futures do nothing unless polled"]
+pub struct ConnectionClosedFuture {
+    closed: Closed,
+}
+
+impl ConnectionClosedFuture {
+    fn new(shared: Arc<Shared>) -> Self {
+        Self {
+            closed: Closed::new(shared),
+        }
+    }
+}
+
+impl Future for ConnectionClosedFuture {
+    type Output = Result<(), Arc<NetlinkProtoError>>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.get_mut().closed).poll(cx)
+    }
 }
 
 /// A handle used to send requests over a fallible netlink connection.
@@ -110,13 +138,8 @@ where
     ///
     /// It resolves to the error that caused the connection to stop, or
     /// `Ok(())` if the connection shut down cleanly.
-    pub fn closed(
-        &self,
-    ) -> impl Future<Output = Result<(), Arc<NetlinkProtoError>>> + use<T> {
-        // `use<>` is not allowed here because `T` is in scope; rustc
-        // requires every in-scope type parameter to be mentioned in the
-        // precise capture list.
-        Closed::new(self.shared.clone())
+    pub fn closed(&self) -> ConnectionClosedFuture {
+        ConnectionClosedFuture::new(self.shared.clone())
     }
 
     /// Send a new request and get the response as a stream of messages. Note
@@ -409,8 +432,12 @@ mod tests {
         assert_eq!(request.messages[0].sequence_number, 1);
     }
 
+    fn assert_send<T: Send>() {}
+
     #[test]
-    fn closed_future_does_not_borrow_the_handle() {
+    fn closed_future_is_send_and_does_not_borrow_the_handle() {
+        assert_send::<crate::ConnectionClosedFuture>();
+
         let (tx, _rx) = unbounded::<Request<Fake>>();
         let (cancellations_tx, _) = unbounded::<RequestToken>();
         let handle = ConnectionHandle::<Fake>::new::<NoopCodec>(
