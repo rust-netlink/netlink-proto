@@ -1,4 +1,41 @@
 # Changelog
+## [1.0.0-rc3] - 2026-12-13
+### Breaking changes
+ - API break: `NetlinkUnsolicitedStream::Item` is now a `Result` carrying a
+   terminal connection error. (6c47323)
+ - API break: `ConnectionHandle::closed()` now returns
+   `ConnectionClosedFuture` with
+   `Result<(), Arc<NetlinkProtoError>>`. (8cf5745, 1fdf93f)
+ - API break: remove `NetlinkFramed` from the public API. (e0bb912)
+ - API break: `NetlinkMessageCodec::decode()` returns `DecodeError`; codec
+   decode and encode inputs are now borrowed. (7405c32, 3ceaf36)
+ - API break: normalize connection constructors and rename the unsolicited
+   message stream type. (ac3c6c6, b04fa0e)
+ - Mark `ReplyExpectation` as `#[non_exhaustive]`. (44ca654)
+
+### New features
+ - Add named `NetlinkUnsolicitedStream` and `NetlinkResponseStream` types.
+   (e70a43f, 59e3e72, b04fa0e)
+ - Add `ConnectionClosedFuture` as the named return type of
+   `ConnectionHandle::closed()`. (1fdf93f)
+ - Expose common netlink socket options on `Connection`. (a71d003)
+ - Allow `new_connection` with either `tokio_socket` or `smol_socket`, and
+   use `SmolSocket` as the default when only Smol is enabled.
+   (456ec79, ac3c6c6)
+
+### Bug fixes
+ - Cancel locally tracked pending requests when response streams close.
+   (1c5169c, a69f634)
+ - Report terminal connection errors through pending response and unsolicited
+   streams. (6c47323)
+ - Fail pending streams on connection shutdown and keep the connection alive
+   while requests remain. (6c47323)
+ - Wake the connection when queued requests remain to be sent. (6c47323)
+ - Keep request sequence numbers non-zero after `u32` wraparound. (7d7f84e)
+ - Forward failed `NLMSG_DONE` messages by default. (114f17b)
+ - Fix documentation builds when `tokio_socket` is disabled. (b1d791c)
+ - Use netlink-packet-core 1.0.0-rc3. (144d1b8)
+
 ## [1.0.0-rc2] - 2026-11-15
 ### Breaking changes
  - N/A
@@ -26,7 +63,8 @@
  - Use explicit public re-exports. (fce7266)
  - Replace macro_use extern crate with explicit imports. (a8c3d84)
  - Document public API items flagged by missing_docs. (992fef9)
- - Fix example feature gating, remove duplicate example, and expand CI. (ce6282d)
+ - Fix example feature gating, remove duplicate example, and expand CI.
+   (ce6282d)
  - Remove netlink-packet-route and async-std dev-dependency. (b66376d)
  - Use netlink-packet-core 1.0.0-rc1. (92d134d)
  - Handle netlink message alignment when decoding packed datagrams. (39ceda4)
