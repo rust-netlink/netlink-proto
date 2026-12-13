@@ -9,21 +9,23 @@ use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures_util::stream::{FusedStream, Stream};
 use netlink_packet_core::NetlinkMessage;
 
-use crate::{NetlinkProtoError, RequestToken, sys::SocketAddr};
+use crate::{NetlinkProtoError, RequestToken, UnsolicitedItem};
 
 /// A stream of unsolicited messages received from a netlink connection.
 ///
 /// This type hides the underlying channel implementation so that the crate can
 /// change it without breaking the public API.
+/// Each item is an `Ok` message together with its source address. If the
+/// connection terminates before the stream is closed, the terminal error is
+/// delivered as the final `Err` item, like
+/// [`NetlinkResponseStream`].
 #[derive(Debug)]
 pub struct NetlinkUnsolicitedStream<T> {
-    receiver: UnboundedReceiver<(NetlinkMessage<T>, SocketAddr)>,
+    receiver: UnboundedReceiver<UnsolicitedItem<T>>,
 }
 
 impl<T> NetlinkUnsolicitedStream<T> {
-    pub(crate) fn new(
-        receiver: UnboundedReceiver<(NetlinkMessage<T>, SocketAddr)>,
-    ) -> Self {
+    pub(crate) fn new(receiver: UnboundedReceiver<UnsolicitedItem<T>>) -> Self {
         Self { receiver }
     }
 
@@ -37,7 +39,7 @@ impl<T> NetlinkUnsolicitedStream<T> {
 }
 
 impl<T> Stream for NetlinkUnsolicitedStream<T> {
-    type Item = (NetlinkMessage<T>, SocketAddr);
+    type Item = UnsolicitedItem<T>;
 
     fn poll_next(
         mut self: Pin<&mut Self>,

@@ -88,9 +88,16 @@
 //!         }
 //!     });
 //!
-//!     // Finally, start receiving event through the `messages` channel.
+//!     // Finally, start receiving events through the `messages` stream.
 //!     println!("Starting to print audit events... press ^C to interrupt");
-//!     while let Some((message, _addr)) = messages.next().await {
+//!     while let Some(item) = messages.next().await {
+//!         let (message, _addr) = match item {
+//!             Ok(item) => item,
+//!             Err(e) => {
+//!                 eprintln!("connection error: {}", e);
+//!                 break;
+//!             }
+//!         };
 //!         if let NetlinkPayload::Error(err_message) = message.payload {
 //!             eprintln!("received an error message: {:?}", err_message);
 //!         } else {
@@ -226,6 +233,10 @@ pub(crate) type Request<T> = self::protocol::Request<
     UnboundedSender<
         Result<crate::packet::NetlinkMessage<T>, crate::NetlinkProtoError>,
     >,
+>;
+pub(crate) type UnsolicitedItem<T> = Result<
+    (crate::packet::NetlinkMessage<T>, crate::sys::SocketAddr),
+    crate::NetlinkProtoError,
 >;
 mod shutdown;
 
@@ -398,8 +409,7 @@ where
 {
     let (requests_tx, requests_rx) = unbounded::<Request<T>>();
     let (cancellations_tx, cancellations_rx) = unbounded::<RequestToken>();
-    let (messages_tx, messages_rx) =
-        unbounded::<(packet::NetlinkMessage<T>, sys::SocketAddr)>();
+    let (messages_tx, messages_rx) = unbounded::<UnsolicitedItem<T>>();
     let shared = Arc::new(shutdown::Shared::new());
     let sequence = new_sequence();
     Ok((
@@ -474,8 +484,7 @@ where
 {
     let (requests_tx, requests_rx) = unbounded::<Request<T>>();
     let (cancellations_tx, cancellations_rx) = unbounded::<RequestToken>();
-    let (messages_tx, messages_rx) =
-        unbounded::<(packet::NetlinkMessage<T>, sys::SocketAddr)>();
+    let (messages_tx, messages_rx) = unbounded::<UnsolicitedItem<T>>();
     let shared = Arc::new(shutdown::Shared::new());
     let sequence = new_sequence();
     (

@@ -18,10 +18,11 @@ use netlink_packet_core::{
 
 use crate::{
     NetlinkProtoError, Protocol, Request, RequestToken, Response,
+    UnsolicitedItem,
     codecs::{NetlinkCodec, NetlinkMessageCodec},
     framed::NetlinkFramed,
     shutdown::Shared,
-    sys::{AsyncSocket, SocketAddr},
+    sys::AsyncSocket,
 };
 
 #[cfg(all(not(feature = "tokio_socket"), feature = "smol_socket"))]
@@ -63,8 +64,7 @@ where
     cancellations_rx: Option<UnboundedReceiver<RequestToken>>,
     /// Channel used to transmit to the ConnectionHandle the unsolicited
     /// messages received from the socket (multicast messages for instance).
-    unsolicited_messages_tx:
-        Option<UnboundedSender<(NetlinkMessage<T>, SocketAddr)>>,
+    unsolicited_messages_tx: Option<UnboundedSender<UnsolicitedItem<T>>>,
     shared: Arc<Shared>,
     socket_closed: bool,
     forward_noop: bool,
@@ -81,10 +81,7 @@ where
     pub(crate) fn new(
         requests_rx: UnboundedReceiver<Request<T>>,
         cancellations_rx: UnboundedReceiver<RequestToken>,
-        unsolicited_messages_tx: UnboundedSender<(
-            NetlinkMessage<T>,
-            SocketAddr,
-        )>,
+        unsolicited_messages_tx: UnboundedSender<UnsolicitedItem<T>>,
         shared: Arc<Shared>,
         protocol: isize,
     ) -> Result<Self, NetlinkProtoError> {
@@ -211,7 +208,14 @@ where
         }
 
         trace!("poll_send_messages done");
-        self.poll_flush(cx)
+        let flush = self.poll_flush(cx);
+        if flush.is_ready() && !self.protocol.outgoing_messages.is_empty() {
+            // Only one queued request is sent per poll to bound the amount of
+            // work done at once. Wake the task so the next request is sent
+            // even if the socket stays idle.
+            cx.waker().wake_by_ref();
+        }
+        flush
     }
 
     pub(crate) fn poll_flush(
@@ -323,7 +327,7 @@ where
             if unsolicited_messages_tx
                 .as_mut()
                 .unwrap()
-                .unbounded_send((message, source))
+                .unbounded_send(Ok((message, source)))
                 .is_err()
             {
                 // The channel is unbounded so the only error that can
@@ -417,18 +421,27 @@ where
         trace!("forward_responses done");
     }
 
-    /// Record a terminal error and deliver it to every in-flight request.
-    fn record_terminal(&mut self, error: &NetlinkProtoError) {
-        self.protocol.fail_pending(|metadata| {
-            let _ = metadata.unbounded_send(Err(error.duplicate()));
-        });
-        self.shared.set_closed(Some(error.duplicate()));
-    }
-
     pub(crate) fn should_shut_down(&self) -> bool {
         self.socket_closed
             || (self.unsolicited_messages_tx.is_none()
-                && self.requests_rx.is_none())
+                && self.requests_rx.is_none()
+                && self.protocol.is_idle())
+    }
+}
+
+impl<T, S, C> Connection<T, S, C>
+where
+    T: Debug + NetlinkMessagePayload + NetlinkDeserializable,
+{
+    /// Record a terminal error and deliver it to every observer.
+    fn terminate(&mut self, error: &NetlinkProtoError) {
+        self.protocol.fail_pending(|metadata| {
+            let _ = metadata.unbounded_send(Err(error.duplicate()));
+        });
+        if let Some(tx) = self.unsolicited_messages_tx.take() {
+            let _ = tx.unbounded_send(Err(error.duplicate()));
+        }
+        self.shared.set_closed(Some(error.duplicate()));
     }
 }
 
@@ -441,10 +454,7 @@ where
     pub(crate) fn from_socket(
         requests_rx: UnboundedReceiver<Request<T>>,
         cancellations_rx: UnboundedReceiver<RequestToken>,
-        unsolicited_messages_tx: UnboundedSender<(
-            NetlinkMessage<T>,
-            SocketAddr,
-        )>,
+        unsolicited_messages_tx: UnboundedSender<UnsolicitedItem<T>>,
         shared: Arc<Shared>,
         socket: S,
     ) -> Self {
@@ -494,14 +504,14 @@ where
         // are polled first so that already-submitted ones are registered and
         // receive the terminal error below.
         if let Some(error) = read_error {
-            pinned.record_terminal(&error);
+            pinned.terminate(&error);
             return Poll::Ready(Err(error));
         }
 
         trace!("sending messages");
         match pinned.poll_send_messages(cx) {
             Poll::Ready(Err(error)) => {
-                pinned.record_terminal(&error);
+                pinned.terminate(&error);
                 return Poll::Ready(Err(error));
             }
             Poll::Ready(Ok(())) | Poll::Pending => {}
@@ -524,10 +534,17 @@ where
 {
     fn drop(&mut self) {
         // If the future is dropped before completing (for instance because
-        // the task was aborted), make sure `ConnectionHandle::closed` does not
-        // hang forever and reports why the connection stopped.
-        self.shared
-            .set_closed(Some(NetlinkProtoError::ConnectionClosed));
+        // the task was aborted), fail every stream that is still waiting for a
+        // response instead of closing those streams without an error.
+        if let Some(mut rx) = self.requests_rx.take() {
+            rx.close();
+            while let Ok(request) = rx.try_recv() {
+                let _ = request
+                    .metadata
+                    .unbounded_send(Err(NetlinkProtoError::ConnectionClosed));
+            }
+        }
+        self.terminate(&NetlinkProtoError::ConnectionClosed);
     }
 }
 
@@ -538,7 +555,11 @@ mod tests {
         future::Future,
         io,
         pin::Pin,
-        task::{Context, Poll},
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        task::{Context, Poll, Wake, Waker},
     };
 
     use futures_util::StreamExt;
@@ -733,6 +754,20 @@ mod tests {
     /// A socket that accepts outgoing messages but never receives any.
     struct PendingSocket {
         inner: Socket,
+        sent: Arc<AtomicUsize>,
+    }
+
+    impl PendingSocket {
+        fn new(protocol: isize) -> io::Result<Self> {
+            Ok(Self {
+                inner: Socket::new(protocol)?,
+                sent: Arc::new(AtomicUsize::new(0)),
+            })
+        }
+
+        fn sent(&self) -> usize {
+            self.sent.load(Ordering::SeqCst)
+        }
     }
 
     impl AsyncSocket for PendingSocket {
@@ -741,9 +776,7 @@ mod tests {
         }
 
         fn new(protocol: isize) -> io::Result<Self> {
-            Ok(Self {
-                inner: Socket::new(protocol)?,
-            })
+            Self::new(protocol)
         }
 
         fn poll_send(
@@ -751,6 +784,7 @@ mod tests {
             _cx: &mut Context<'_>,
             buf: &[u8],
         ) -> Poll<io::Result<usize>> {
+            self.sent.fetch_add(1, Ordering::SeqCst);
             Poll::Ready(Ok(buf.len()))
         }
 
@@ -760,6 +794,7 @@ mod tests {
             buf: &[u8],
             _addr: &SocketAddr,
         ) -> Poll<io::Result<usize>> {
+            self.sent.fetch_add(1, Ordering::SeqCst);
             Poll::Ready(Ok(buf.len()))
         }
 
@@ -789,10 +824,18 @@ mod tests {
 
     fn poll_once(
         conn: &mut crate::Connection<Fake, PendingSocket, crate::NetlinkCodec>,
-    ) {
+    ) -> Poll<Result<(), NetlinkProtoError>> {
         let waker = futures_util::task::noop_waker();
         let mut cx = Context::from_waker(&waker);
-        let _ = Pin::new(conn).poll(&mut cx);
+        Pin::new(conn).poll(&mut cx)
+    }
+
+    struct CountingWaker(Arc<AtomicUsize>);
+
+    impl Wake for CountingWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     #[tokio::test]
@@ -885,6 +928,10 @@ mod tests {
             );
         let _join = tokio::spawn(conn);
 
+        assert!(matches!(
+            messages.next().await,
+            Some(Err(NetlinkProtoError::SocketIo(_)))
+        ));
         assert!(messages.next().await.is_none());
 
         let error = handle.closed().await.unwrap_err();
@@ -903,11 +950,11 @@ mod tests {
 
         let response =
             handle.request(request(), SocketAddr::new(0, 0)).unwrap();
-        poll_once(&mut conn);
+        let _ = poll_once(&mut conn);
         assert_eq!(conn.protocol.pending_request_count(), 1);
 
         drop(response);
-        poll_once(&mut conn);
+        let _ = poll_once(&mut conn);
         assert_eq!(conn.protocol.pending_request_count(), 0);
 
         // A reply that arrives after cancellation can no longer be matched to
@@ -919,12 +966,82 @@ mod tests {
         assert_eq!(conn.protocol.incoming_requests.len(), 1);
     }
 
+    #[test]
+    fn dropping_handles_keeps_pending_response_stream_alive() {
+        let (mut conn, handle, messages) =
+            from_socket_with_codec::<Fake, PendingSocket, crate::NetlinkCodec>(
+                PendingSocket::new(NETLINK_ROUTE).unwrap(),
+            );
+
+        let response =
+            handle.request(request(), SocketAddr::new(0, 0)).unwrap();
+        assert!(poll_once(&mut conn).is_pending());
+        assert_eq!(conn.protocol.pending_request_count(), 1);
+
+        drop(handle);
+        drop(messages);
+        assert!(poll_once(&mut conn).is_pending());
+        assert_eq!(conn.protocol.pending_request_count(), 1);
+
+        drop(response);
+        let _ = poll_once(&mut conn);
+        assert_eq!(conn.protocol.pending_request_count(), 0);
+    }
+
+    #[test]
+    fn queued_requests_are_woken_and_sent() {
+        let (mut conn, handle, _messages) =
+            from_socket_with_codec::<Fake, PendingSocket, crate::NetlinkCodec>(
+                PendingSocket::new(NETLINK_ROUTE).unwrap(),
+            );
+
+        handle.notify(request(), SocketAddr::new(0, 0)).unwrap();
+        handle.notify(request(), SocketAddr::new(0, 0)).unwrap();
+
+        let wake_count = Arc::new(AtomicUsize::new(0));
+        let waker = Waker::from(Arc::new(CountingWaker(wake_count.clone())));
+        let mut cx = Context::from_waker(&waker);
+
+        assert!(Pin::new(&mut conn).poll(&mut cx).is_pending());
+        assert_eq!(conn.socket_ref().sent(), 1);
+        assert!(wake_count.load(Ordering::SeqCst) > 0);
+
+        assert!(Pin::new(&mut conn).poll(&mut cx).is_pending());
+        assert_eq!(conn.socket_ref().sent(), 2);
+    }
+
+    #[tokio::test]
+    async fn dropping_connection_fails_pending_response_streams() {
+        let (mut conn, handle, _messages) =
+            from_socket_with_codec::<Fake, PendingSocket, crate::NetlinkCodec>(
+                PendingSocket::new(NETLINK_ROUTE).unwrap(),
+            );
+
+        let mut response =
+            handle.request(request(), SocketAddr::new(0, 0)).unwrap();
+        assert!(poll_once(&mut conn).is_pending());
+
+        drop(conn);
+
+        assert!(matches!(
+            response.next().await,
+            Some(Err(NetlinkProtoError::ConnectionClosed))
+        ));
+        assert!(response.next().await.is_none());
+    }
+
     #[tokio::test]
     async fn dropping_connection_reports_connection_closed() {
-        let (conn, handle, _messages) =
+        let (conn, handle, mut messages) =
             new_connection::<Fake>(NETLINK_ROUTE).unwrap();
 
         drop(conn);
+
+        assert!(matches!(
+            messages.next().await,
+            Some(Err(NetlinkProtoError::ConnectionClosed))
+        ));
+        assert!(messages.next().await.is_none());
 
         let error = handle.closed().await.unwrap_err();
         assert!(matches!(
