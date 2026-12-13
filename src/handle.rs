@@ -343,8 +343,8 @@ mod tests {
 
     use futures_channel::mpsc::unbounded;
     use netlink_packet_core::{
-        DecodeError, Emitable, EncodeError, NLM_F_ACK, NLM_F_REQUEST,
-        NetlinkDeserializable, NetlinkHeader, NetlinkMessage,
+        DecodeError, EmitWriter, Emitable, EncodeError, NLM_F_ACK,
+        NLM_F_REQUEST, NetlinkDeserializable, NetlinkHeader, NetlinkMessage,
         NetlinkMessagePayload, NetlinkPayload,
     };
 
@@ -358,7 +358,10 @@ mod tests {
     struct Fake;
 
     impl Emitable for Fake {
-        fn emit_value(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        fn emit_value(
+            &self,
+            out: &mut EmitWriter<'_>,
+        ) -> Result<(), EncodeError> {
             out.extend_from_slice(b"abc");
             Ok(())
         }

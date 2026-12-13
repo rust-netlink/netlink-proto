@@ -144,9 +144,10 @@ impl NetlinkMessageCodec for NetlinkCodec {
 #[cfg(test)]
 mod tests {
     use netlink_packet_core::{
-        DecodeError, DefaultNla, Emitable, EncodeError, EncodeErrorKind,
-        NLA_MAX_VALUE_LEN, NetlinkBuffer, NetlinkDeserializable, NetlinkHeader,
-        NetlinkMessage, NetlinkMessagePayload, NetlinkPayload, Nla,
+        DecodeError, DefaultNla, EmitWriter, Emitable, EncodeError,
+        EncodeErrorKind, NLA_MAX_VALUE_LEN, NetlinkBuffer,
+        NetlinkDeserializable, NetlinkHeader, NetlinkMessage,
+        NetlinkMessagePayload, NetlinkPayload, Nla,
     };
 
     use super::{NLMSG_ALIGNTO, NetlinkCodec, NetlinkMessageCodec};
@@ -155,7 +156,10 @@ mod tests {
     struct Fake;
 
     impl Emitable for Fake {
-        fn emit_value(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        fn emit_value(
+            &self,
+            out: &mut EmitWriter<'_>,
+        ) -> Result<(), EncodeError> {
             out.extend_from_slice(b"abc");
             Ok(())
         }
@@ -253,7 +257,10 @@ mod tests {
         struct Bad;
 
         impl Emitable for Bad {
-            fn emit_value(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+            fn emit_value(
+                &self,
+                out: &mut EmitWriter<'_>,
+            ) -> Result<(), EncodeError> {
                 out.push(1);
                 Err(EncodeError::new(EncodeErrorKind::Bug, "bad message"))
             }
@@ -278,8 +285,11 @@ mod tests {
     struct OversizedNla(DefaultNla);
 
     impl Emitable for OversizedNla {
-        fn emit_value(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
-            self.0.emit(out)
+        fn emit_value(
+            &self,
+            out: &mut EmitWriter<'_>,
+        ) -> Result<(), EncodeError> {
+            self.0.emit_nested(out)
         }
     }
 
