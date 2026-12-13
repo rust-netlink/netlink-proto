@@ -16,6 +16,7 @@ use netlink_packet_core::{
     NetlinkMessagePayload, NetlinkPayload,
 };
 
+use crate::codecs::NLMSG_ALIGNTO;
 use crate::sys::{AsyncSocket, SocketAddr};
 use crate::{NetlinkMessageCodec, NetlinkProtoError};
 
@@ -24,6 +25,13 @@ const ENOBUFS: i32 = 105;
 
 /// Data lost.
 const NLMSG_OVERRUN: u16 = 4;
+
+/// Add the padding required before another netlink message.
+fn pad_to_netlink_alignment(writer: &mut Vec<u8>) {
+    let padding =
+        (NLMSG_ALIGNTO - writer.len() % NLMSG_ALIGNTO) % NLMSG_ALIGNTO;
+    writer.resize(writer.len() + padding, 0);
+}
 
 /// A framed netlink socket using the fallible encoding API.
 pub(crate) struct NetlinkFramed<T, S, C> {
@@ -147,6 +155,7 @@ where
         let (frame, out_addr) = item;
         let pin = self.get_mut();
         let start = pin.writer.len();
+        pad_to_netlink_alignment(&mut pin.writer);
         if let Err(error) = C::encode(&frame, &mut pin.writer) {
             pin.writer.truncate(start);
             return Err(NetlinkProtoError::from(error));
@@ -225,6 +234,7 @@ impl<T, S, C> NetlinkFramed<T, S, C> {
         buffer: &[u8],
         addr: SocketAddr,
     ) {
+        pad_to_netlink_alignment(&mut self.writer);
         self.writer.extend_from_slice(buffer);
         self.out_addr = addr;
         self.flushed = false;
@@ -266,5 +276,86 @@ impl<T, S, C> NetlinkFramed<T, S, C> {
     /// with.
     pub(crate) fn get_mut(&mut self) -> &mut S {
         &mut self.socket
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use netlink_packet_core::{
+        DecodeError, EmitWriter, Emitable, EncodeError, NetlinkDeserializable,
+        NetlinkHeader, NetlinkMessage, NetlinkMessagePayload, NetlinkPayload,
+    };
+
+    use crate::codecs::{NLMSG_ALIGNTO, NetlinkCodec};
+    use crate::sys::SocketAddr;
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct Fake;
+
+    impl Emitable for Fake {
+        fn emit_value(
+            &self,
+            out: &mut EmitWriter<'_>,
+        ) -> Result<(), EncodeError> {
+            out.extend_from_slice(b"abc");
+            Ok(())
+        }
+    }
+
+    impl NetlinkMessagePayload for Fake {
+        fn message_type(&self) -> u16 {
+            42
+        }
+    }
+
+    impl NetlinkDeserializable for Fake {
+        fn deserialize(
+            _header: &NetlinkHeader,
+            _payload: &[u8],
+        ) -> Result<Self, DecodeError> {
+            Ok(Fake)
+        }
+    }
+
+    fn message() -> NetlinkMessage<Fake> {
+        NetlinkMessage::new(
+            NetlinkHeader::default(),
+            NetlinkPayload::InnerMessage(Fake),
+        )
+    }
+
+    fn encoded() -> Vec<u8> {
+        let mut buffer = Vec::new();
+        NetlinkCodec::encode(&message(), &mut buffer).unwrap();
+        buffer
+    }
+
+    #[test]
+    fn start_send_encoded_pads_between_messages() {
+        let first = encoded();
+        let second = encoded();
+        assert_eq!(first.len() % NLMSG_ALIGNTO, 3);
+
+        let mut framed = NetlinkFramed::<Fake, (), NetlinkCodec>::new(());
+        framed.start_send_encoded(&first, SocketAddr::new(0, 0));
+        framed.start_send_encoded(&second, SocketAddr::new(0, 0));
+
+        let padding = NLMSG_ALIGNTO - first.len() % NLMSG_ALIGNTO;
+        assert_eq!(framed.writer.len(), first.len() + padding + second.len());
+        assert_eq!(&framed.writer[first.len()..first.len() + padding], &[0]);
+
+        let (decoded, consumed) = NetlinkCodec::decode::<Fake>(&framed.writer)
+            .unwrap()
+            .unwrap();
+        assert_eq!(decoded.payload, NetlinkPayload::InnerMessage(Fake));
+        assert_eq!(consumed, first.len() + padding);
+
+        let (decoded, consumed) =
+            NetlinkCodec::decode::<Fake>(&framed.writer[consumed..])
+                .unwrap()
+                .unwrap();
+        assert_eq!(decoded.payload, NetlinkPayload::InnerMessage(Fake));
+        assert_eq!(consumed, second.len());
     }
 }

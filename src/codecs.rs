@@ -9,7 +9,7 @@ use netlink_packet_core::{
 };
 
 /// Netlink message alignment, in bytes.
-const NLMSG_ALIGNTO: usize = 4;
+pub(crate) const NLMSG_ALIGNTO: usize = 4;
 
 /// Protocol to serialize and deserialize messages to and from datagrams
 ///
