@@ -12,8 +12,8 @@ use std::{
 use futures_util::{Sink, Stream, ready};
 use log::{error, trace, warn};
 use netlink_packet_core::{
-    NetlinkDeserializable, NetlinkHeader, NetlinkMessage,
-    NetlinkMessagePayload, NetlinkPayload,
+    DecodeError, DecodeErrorKind, NetlinkDeserializable, NetlinkHeader,
+    NetlinkMessage, NetlinkMessagePayload, NetlinkPayload,
 };
 
 use crate::codecs::NLMSG_ALIGNTO;
@@ -74,6 +74,19 @@ where
         loop {
             match C::decode::<T>(&reader[*reader_offset..*reader_end]) {
                 Ok(Some((item, consumed))) => {
+                    let available = *reader_end - *reader_offset;
+                    if consumed == 0 || consumed > available {
+                        let error = DecodeError::new(
+                            DecodeErrorKind::InvalidValue,
+                            format!(
+                                "codec consumed {consumed} bytes from a \
+                                 {available}-byte datagram"
+                            ),
+                        );
+                        return Poll::Ready(Some(Err(
+                            NetlinkProtoError::Decode(error),
+                        )));
+                    }
                     *reader_offset += consumed;
                     return Poll::Ready(Some(Ok((item, *in_addr))));
                 }
@@ -283,12 +296,13 @@ impl<T, S, C> NetlinkFramed<T, S, C> {
 mod tests {
     use super::*;
     use netlink_packet_core::{
-        DecodeError, EmitWriter, Emitable, EncodeError, NetlinkDeserializable,
-        NetlinkHeader, NetlinkMessage, NetlinkMessagePayload, NetlinkPayload,
+        DecodeError, DecodeErrorKind, EmitWriter, Emitable, EncodeError,
+        NetlinkDeserializable, NetlinkHeader, NetlinkMessage,
+        NetlinkMessagePayload, NetlinkPayload,
     };
 
     use crate::codecs::{NLMSG_ALIGNTO, NetlinkCodec};
-    use crate::sys::SocketAddr;
+    use crate::sys::{AsyncSocket, SocketAddr};
 
     #[derive(Debug, PartialEq, Eq)]
     struct Fake;
@@ -357,5 +371,134 @@ mod tests {
                 .unwrap();
         assert_eq!(decoded.payload, NetlinkPayload::InnerMessage(Fake));
         assert_eq!(consumed, second.len());
+    }
+
+    struct DatagramSocket {
+        inner: netlink_sys::Socket,
+        datagram: Vec<u8>,
+    }
+
+    impl DatagramSocket {
+        fn new(datagram: Vec<u8>) -> Self {
+            Self {
+                inner: netlink_sys::Socket::new(0).unwrap(),
+                datagram,
+            }
+        }
+    }
+
+    impl AsyncSocket for DatagramSocket {
+        fn socket_ref(&self) -> &netlink_sys::Socket {
+            &self.inner
+        }
+
+        fn new(protocol: isize) -> io::Result<Self> {
+            Ok(Self {
+                inner: netlink_sys::Socket::new(protocol)?,
+                datagram: Vec::new(),
+            })
+        }
+
+        fn poll_send(
+            &self,
+            _cx: &mut Context<'_>,
+            _buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Pending
+        }
+
+        fn poll_send_to(
+            &self,
+            _cx: &mut Context<'_>,
+            _buf: &[u8],
+            _addr: &SocketAddr,
+        ) -> Poll<io::Result<usize>> {
+            Poll::Pending
+        }
+
+        fn poll_recv(
+            &self,
+            _cx: &mut Context<'_>,
+            _buf: &mut [u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Pending
+        }
+
+        fn poll_recv_from(
+            &self,
+            _cx: &mut Context<'_>,
+            buf: &mut [u8],
+        ) -> Poll<io::Result<(usize, SocketAddr)>> {
+            buf[..self.datagram.len()].copy_from_slice(&self.datagram);
+            Poll::Ready(Ok((self.datagram.len(), SocketAddr::new(0, 0))))
+        }
+
+        fn poll_recv_from_full(
+            &self,
+            _cx: &mut Context<'_>,
+        ) -> Poll<io::Result<(Vec<u8>, SocketAddr)>> {
+            Poll::Pending
+        }
+    }
+
+    struct BadCodec<const CONSUMED: usize>;
+
+    impl<const CONSUMED: usize> NetlinkMessageCodec for BadCodec<CONSUMED> {
+        fn decode<T>(
+            _src: &[u8],
+        ) -> Result<Option<(NetlinkMessage<T>, usize)>, DecodeError>
+        where
+            T: NetlinkDeserializable + Debug,
+        {
+            let header = NetlinkHeader::default();
+            let payload = T::deserialize(&header, &[]).unwrap();
+            Ok(Some((
+                NetlinkMessage::new(
+                    header,
+                    NetlinkPayload::InnerMessage(payload),
+                ),
+                CONSUMED,
+            )))
+        }
+
+        fn encode<T>(
+            _msg: &NetlinkMessage<T>,
+            _buf: &mut Vec<u8>,
+        ) -> Result<(), EncodeError>
+        where
+            T: NetlinkMessagePayload + Debug,
+        {
+            Ok(())
+        }
+    }
+
+    fn decode_error<C>() -> NetlinkProtoError
+    where
+        C: NetlinkMessageCodec,
+    {
+        let socket = DatagramSocket::new(vec![0; 16]);
+        let mut framed = NetlinkFramed::<Fake, DatagramSocket, C>::new(socket);
+        let waker = futures_util::task::noop_waker();
+        let mut cx = Context::from_waker(&waker);
+
+        match Pin::new(&mut framed).poll_next(&mut cx) {
+            Poll::Ready(Some(Err(error))) => error,
+            other => panic!("expected a decode error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn invalid_codec_consumed_counts_are_reported() {
+        for error in [
+            decode_error::<BadCodec<0>>(),
+            decode_error::<BadCodec<999>>(),
+        ] {
+            match error {
+                NetlinkProtoError::Decode(error) => {
+                    assert_eq!(error.kind(), DecodeErrorKind::InvalidValue);
+                }
+                other => panic!("unexpected error: {other:?}"),
+            }
+        }
     }
 }
