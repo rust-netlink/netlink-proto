@@ -114,10 +114,9 @@
 //! This example shows how to use `netlink-proto` with the ROUTE
 //! protocol.
 //!
-//! Here we do not use `netlink_proto::new_connection()`, and instead
-//! create the socket manually and use call `send()` and `receive()`
-//! directly. In the previous example, the `NetlinkFramed` was wrapped
-//! in a `Connection` which was polled automatically by the runtime.
+//! The `Connection` is spawned so it keeps polling the netlink socket in the
+//! background, while the handle sends the dump request. The returned response
+//! stream yields the messages that belong to that request.
 //!
 //! ```rust,no_run
 //! # #[cfg(feature = "tokio_socket")]
@@ -222,7 +221,6 @@ mod codecs;
 pub use crate::codecs::{NetlinkCodec, NetlinkMessageCodec};
 
 mod framed;
-pub use crate::framed::NetlinkFramed;
 
 mod stream;
 pub use crate::stream::{NetlinkResponseStream, NetlinkUnsolicitedStream};
