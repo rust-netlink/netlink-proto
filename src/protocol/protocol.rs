@@ -165,6 +165,10 @@ where
             .retain(|_, pending| !pending.token.is_same_request(&token));
     }
 
+    pub(crate) fn is_idle(&self) -> bool {
+        self.pending_requests.is_empty() && self.outgoing_messages.is_empty()
+    }
+
     #[cfg(test)]
     pub(crate) fn pending_request_count(&self) -> usize {
         self.pending_requests.len()
