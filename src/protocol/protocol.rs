@@ -165,6 +165,11 @@ where
             .retain(|_, pending| !pending.token.is_same_request(&token));
     }
 
+    #[cfg(test)]
+    pub(crate) fn pending_request_count(&self) -> usize {
+        self.pending_requests.len()
+    }
+
     /// Drop every pending request, handing its metadata to `fail`.
     ///
     /// Used when the connection terminates: each in-flight request can then be
@@ -237,7 +242,7 @@ mod tests {
     fn expected_response_registers_pending_request() {
         let mut protocol = new_protocol();
         protocol.request(request(Box::new([outgoing(1, true)])));
-        assert_eq!(protocol.pending_requests.len(), 1);
+        assert_eq!(protocol.pending_request_count(), 1);
         assert!(
             protocol
                 .pending_requests
@@ -250,7 +255,7 @@ mod tests {
     fn unexpected_message_is_not_tracked() {
         let mut protocol = new_protocol();
         protocol.request(request(Box::new([outgoing(1, false)])));
-        assert!(protocol.pending_requests.is_empty());
+        assert_eq!(protocol.pending_request_count(), 0);
         assert_eq!(protocol.outgoing_messages.len(), 1);
     }
 
@@ -268,11 +273,11 @@ mod tests {
     fn expected_response_closes_pending_request() {
         let mut protocol = new_protocol();
         protocol.request(request(Box::new([outgoing(1, true)])));
-        assert_eq!(protocol.pending_requests.len(), 1);
+        assert_eq!(protocol.pending_request_count(), 1);
 
         protocol.handle_message(message(1), SocketAddr::new(0, 0));
 
-        assert!(protocol.pending_requests.is_empty());
+        assert_eq!(protocol.pending_request_count(), 0);
         assert!(protocol.incoming_requests.is_empty());
         assert_eq!(protocol.incoming_responses.len(), 1);
         assert!(protocol.incoming_responses[0].done);
@@ -286,10 +291,10 @@ mod tests {
             Box::new([outgoing(1, true)]),
             token.clone(),
         ));
-        assert_eq!(protocol.pending_requests.len(), 1);
+        assert_eq!(protocol.pending_request_count(), 1);
 
         protocol.cancel(token);
-        assert!(protocol.pending_requests.is_empty());
+        assert_eq!(protocol.pending_request_count(), 0);
     }
 
     #[test]
@@ -301,7 +306,7 @@ mod tests {
         protocol
             .request(request_with_token(Box::new([outgoing(1, true)]), token));
 
-        assert!(protocol.pending_requests.is_empty());
+        assert_eq!(protocol.pending_request_count(), 0);
         assert_eq!(protocol.outgoing_messages.len(), 1);
     }
 
@@ -334,6 +339,6 @@ mod tests {
             Ok(Err(NetlinkProtoError::ConnectionClosed))
         ));
         assert!(rx.try_recv().is_err());
-        assert!(protocol.pending_requests.is_empty());
+        assert_eq!(protocol.pending_request_count(), 0);
     }
 }
