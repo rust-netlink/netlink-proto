@@ -261,11 +261,15 @@ use std::{
     sync::{Arc, atomic::AtomicU32},
 };
 
+/// Re-export of `netlink-packet-core`, whose types are part of this
+/// crate's public API.
+pub use netlink_packet_core as packet_core;
+
 pub(crate) use netlink_packet_core as packet;
 
 /// Netlink socket types and addresses re-exported from `netlink-sys`.
 pub mod sys {
-    pub use netlink_sys::{AsyncSocket, AsyncSocketExt, SocketAddr};
+    pub use netlink_sys::{AsyncSocket, AsyncSocketExt, Socket, SocketAddr};
 
     #[cfg(feature = "tokio_socket")]
     pub use netlink_sys::TokioSocket;
