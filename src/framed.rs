@@ -269,6 +269,11 @@ impl<T, S, C> NetlinkFramed<T, S, C> {
         }
     }
 
+    /// Return whether encoded data remains to be sent to the socket.
+    pub(crate) fn has_pending_writes(&self) -> bool {
+        !self.flushed
+    }
+
     /// Return a reference to the underlying socket.
     ///
     /// # Note
