@@ -67,7 +67,7 @@ impl Future for ConnectionClosedFuture {
 }
 
 /// A handle used to send requests over a fallible netlink connection.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct ConnectionHandle<T>
 where
     T: Debug + NetlinkMessagePayload,
@@ -77,6 +77,21 @@ where
     sequence: Arc<AtomicU32>,
     cancellations_tx: UnboundedSender<RequestToken>,
     encode: fn(&NetlinkMessage<T>, &mut Vec<u8>) -> Result<(), EncodeError>,
+}
+
+impl<T> Clone for ConnectionHandle<T>
+where
+    T: Debug + NetlinkMessagePayload,
+{
+    fn clone(&self) -> Self {
+        Self {
+            requests_tx: self.requests_tx.clone(),
+            shared: self.shared.clone(),
+            sequence: self.sequence.clone(),
+            cancellations_tx: self.cancellations_tx.clone(),
+            encode: self.encode,
+        }
+    }
 }
 
 fn encode_with<T, C>(
@@ -453,6 +468,20 @@ mod tests {
         let closed = handle.closed();
         drop(handle);
         drop(closed);
+    }
+
+    #[test]
+    fn connection_handle_can_be_cloned_without_message_clone() {
+        let (tx, _rx) = unbounded::<Request<Fake>>();
+        let (cancellations_tx, _) = unbounded::<RequestToken>();
+        let handle = ConnectionHandle::<Fake>::new::<NoopCodec>(
+            tx,
+            cancellations_tx,
+            Arc::new(Shared::new()),
+            new_sequence(),
+        );
+
+        let _cloned = handle.clone();
     }
 
     #[test]
