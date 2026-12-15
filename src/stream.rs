@@ -22,11 +22,18 @@ use crate::{NetlinkProtoError, RequestToken, UnsolicitedItem};
 #[derive(Debug)]
 pub struct NetlinkUnsolicitedStream<T> {
     receiver: UnboundedReceiver<UnsolicitedItem<T>>,
+    close_tx: Option<UnboundedSender<()>>,
 }
 
 impl<T> NetlinkUnsolicitedStream<T> {
-    pub(crate) fn new(receiver: UnboundedReceiver<UnsolicitedItem<T>>) -> Self {
-        Self { receiver }
+    pub(crate) fn new(
+        receiver: UnboundedReceiver<UnsolicitedItem<T>>,
+        close_tx: UnboundedSender<()>,
+    ) -> Self {
+        Self {
+            receiver,
+            close_tx: Some(close_tx),
+        }
     }
 
     /// Close the receiving half of the stream.
@@ -35,6 +42,7 @@ impl<T> NetlinkUnsolicitedStream<T> {
     /// drained; any message sent afterwards is dropped.
     pub fn close(&mut self) {
         self.receiver.close();
+        let _ = self.close_tx.take();
     }
 }
 

@@ -418,6 +418,7 @@ where
     let (requests_tx, requests_rx) = unbounded::<Request<T>>();
     let (cancellations_tx, cancellations_rx) = unbounded::<RequestToken>();
     let (messages_tx, messages_rx) = unbounded::<UnsolicitedItem<T>>();
+    let (close_tx, close_rx) = unbounded::<()>();
     let shared = Arc::new(shutdown::Shared::new());
     let sequence = new_sequence();
     Ok((
@@ -425,6 +426,7 @@ where
             requests_rx,
             cancellations_rx,
             messages_tx,
+            close_rx,
             shared.clone(),
             protocol,
         )?,
@@ -434,7 +436,7 @@ where
             shared,
             sequence,
         ),
-        NetlinkUnsolicitedStream::new(messages_rx),
+        NetlinkUnsolicitedStream::new(messages_rx, close_tx),
     ))
 }
 
@@ -493,6 +495,7 @@ where
     let (requests_tx, requests_rx) = unbounded::<Request<T>>();
     let (cancellations_tx, cancellations_rx) = unbounded::<RequestToken>();
     let (messages_tx, messages_rx) = unbounded::<UnsolicitedItem<T>>();
+    let (close_tx, close_rx) = unbounded::<()>();
     let shared = Arc::new(shutdown::Shared::new());
     let sequence = new_sequence();
     (
@@ -500,6 +503,7 @@ where
             requests_rx,
             cancellations_rx,
             messages_tx,
+            close_rx,
             shared.clone(),
             socket,
         ),
@@ -509,6 +513,6 @@ where
             shared,
             sequence,
         ),
-        NetlinkUnsolicitedStream::new(messages_rx),
+        NetlinkUnsolicitedStream::new(messages_rx, close_tx),
     )
 }
