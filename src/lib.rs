@@ -44,7 +44,7 @@
 //!     //   that we have not solicited, ie that are not
 //!     //   response to a request we made. In this example, we'll receive
 //!     //   the audit event through that stream.
-//!     let (conn, mut handle, mut messages) = new_connection(libc::NETLINK_AUDIT as isize)
+//!     let (conn, mut handle, mut messages) = new_connection(libc::NETLINK_AUDIT)
 //!         .map_err(|e| format!("Failed to create a new netlink connection: {}", e))?;
 //!
 //!     // Spawn the `Connection` so that it starts polling the netlink
@@ -187,7 +187,7 @@
 //! async fn main() -> Result<(), String> {
 //!     // Create the netlink socket. Here, we won't use the channel that
 //!     // receives unsolicited messages.
-//!     let (conn, mut handle, _) = new_connection(libc::NETLINK_ROUTE as isize)
+//!     let (conn, mut handle, _) = new_connection(libc::NETLINK_ROUTE)
 //!         .map_err(|e| format!("Failed to create a new netlink connection: {}", e))?;
 //!
 //!     // Spawn the `Connection` in the background
@@ -244,7 +244,7 @@ mod shutdown;
 
 mod connection;
 pub use crate::connection::Connection;
-#[cfg(any(feature = "tokio_socket", feature = "smol_socket"))]
+#[cfg(any(feature = "tokio_socket", feature = "async_io_socket"))]
 use crate::connection::DefaultSocket;
 
 mod errors;
@@ -274,8 +274,8 @@ pub mod sys {
     #[cfg(feature = "tokio_socket")]
     pub use netlink_sys::TokioSocket;
 
-    #[cfg(feature = "smol_socket")]
-    pub use netlink_sys::SmolSocket;
+    #[cfg(feature = "async_io_socket")]
+    pub use netlink_sys::AsyncIoSocket;
 }
 
 /// Create a new Netlink connection for the given Netlink protocol, and returns
@@ -296,10 +296,10 @@ pub mod sys {
 ///
 /// Most of the time, users will want to spawn the `Connection` on an async
 /// runtime, and use the handle to send messages.
-#[cfg(any(feature = "tokio_socket", feature = "smol_socket"))]
+#[cfg(any(feature = "tokio_socket", feature = "async_io_socket"))]
 #[allow(clippy::type_complexity)]
 pub fn new_connection<T>(
-    protocol: isize,
+    protocol: i32,
 ) -> Result<
     (
         Connection<T>,
@@ -318,18 +318,18 @@ where
 }
 
 #[cfg_attr(
-    any(feature = "tokio_socket", feature = "smol_socket"),
+    any(feature = "tokio_socket", feature = "async_io_socket"),
     doc = "Variant of [`new_connection`] that allows specifying a socket type \
            to use for async handling"
 )]
 #[cfg_attr(
-    not(any(feature = "tokio_socket", feature = "smol_socket")),
+    not(any(feature = "tokio_socket", feature = "async_io_socket")),
     doc = "Variant of `new_connection` that allows specifying a socket type \
            to use for async handling"
 )]
 #[allow(clippy::type_complexity)]
 pub fn new_connection_with_socket<T, S>(
-    protocol: isize,
+    protocol: i32,
 ) -> Result<
     (
         Connection<T, S>,
@@ -356,18 +356,18 @@ fn new_sequence() -> Arc<AtomicU32> {
     Arc::new(AtomicU32::new(1))
 }
 
-#[cfg(any(feature = "tokio_socket", feature = "smol_socket"))]
+#[cfg(any(feature = "tokio_socket", feature = "async_io_socket"))]
 #[cfg_attr(
-    any(feature = "tokio_socket", feature = "smol_socket"),
+    any(feature = "tokio_socket", feature = "async_io_socket"),
     doc = "Variant of [`new_connection`] that allows specifying a codec"
 )]
 #[cfg_attr(
-    not(any(feature = "tokio_socket", feature = "smol_socket")),
+    not(any(feature = "tokio_socket", feature = "async_io_socket")),
     doc = "Variant of `new_connection` that allows specifying a codec"
 )]
 #[allow(clippy::type_complexity)]
 pub fn new_connection_with_codec<T, C>(
-    protocol: isize,
+    protocol: i32,
 ) -> Result<
     (
         Connection<T, DefaultSocket, C>,
@@ -387,18 +387,18 @@ where
 }
 
 #[cfg_attr(
-    any(feature = "tokio_socket", feature = "smol_socket"),
+    any(feature = "tokio_socket", feature = "async_io_socket"),
     doc = "Variant of [`new_connection`] that allows specifying a socket type \
            and a special codec"
 )]
 #[cfg_attr(
-    not(any(feature = "tokio_socket", feature = "smol_socket")),
+    not(any(feature = "tokio_socket", feature = "async_io_socket")),
     doc = "Variant of `new_connection` that allows specifying a socket type \
            and a special codec"
 )]
 #[allow(clippy::type_complexity)]
 pub fn new_connection_with_socket_and_codec<T, S, C>(
-    protocol: isize,
+    protocol: i32,
 ) -> Result<
     (
         Connection<T, S, C>,
@@ -439,11 +439,11 @@ where
 }
 
 #[cfg_attr(
-    any(feature = "tokio_socket", feature = "smol_socket"),
+    any(feature = "tokio_socket", feature = "async_io_socket"),
     doc = "Variant of [`new_connection`] that takes an existing socket"
 )]
 #[cfg_attr(
-    not(any(feature = "tokio_socket", feature = "smol_socket")),
+    not(any(feature = "tokio_socket", feature = "async_io_socket")),
     doc = "Variant of `new_connection` that takes an existing socket"
 )]
 #[allow(clippy::type_complexity)]
@@ -465,12 +465,12 @@ where
 }
 
 #[cfg_attr(
-    any(feature = "tokio_socket", feature = "smol_socket"),
+    any(feature = "tokio_socket", feature = "async_io_socket"),
     doc = "Variant of [`new_connection`] that takes an existing socket and a \
            special codec"
 )]
 #[cfg_attr(
-    not(any(feature = "tokio_socket", feature = "smol_socket")),
+    not(any(feature = "tokio_socket", feature = "async_io_socket")),
     doc = "Variant of `new_connection` that takes an existing socket and a \
            special codec"
 )]

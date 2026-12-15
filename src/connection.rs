@@ -25,11 +25,11 @@ use crate::{
     sys::AsyncSocket,
 };
 
-#[cfg(all(not(feature = "tokio_socket"), feature = "smol_socket"))]
-pub(crate) use netlink_sys::SmolSocket as DefaultSocket;
+#[cfg(all(not(feature = "tokio_socket"), feature = "async_io_socket"))]
+pub(crate) use netlink_sys::AsyncIoSocket as DefaultSocket;
 #[cfg(feature = "tokio_socket")]
 pub(crate) use netlink_sys::TokioSocket as DefaultSocket;
-#[cfg(not(any(feature = "tokio_socket", feature = "smol_socket")))]
+#[cfg(not(any(feature = "tokio_socket", feature = "async_io_socket")))]
 pub(crate) type DefaultSocket = ();
 
 /// Fallible connection to a netlink socket, running in the background.
@@ -83,7 +83,7 @@ where
         cancellations_rx: UnboundedReceiver<RequestToken>,
         unsolicited_messages_tx: UnboundedSender<UnsolicitedItem<T>>,
         shared: Arc<Shared>,
-        protocol: isize,
+        protocol: i32,
     ) -> Result<Self, NetlinkProtoError> {
         let socket = S::new(protocol)?;
         Ok(Connection {
@@ -110,8 +110,9 @@ where
     ///
     /// A `Done` message carries the result of a multipart dump. Messages with
     /// a nonzero code always report a failed dump and are therefore always
-    /// forwarded, even when this option is disabled. Enabling this option also
-    /// forwards successful dumps.
+    /// forwarded, even when this option is disabled. Successful dumps,
+    /// including zero-sized `Done` messages without a code, are only forwarded
+    /// when this option is enabled.
     pub fn set_forward_done(&mut self, value: bool) {
         self.forward_done = value;
     }
@@ -169,10 +170,8 @@ where
     /// When enabled, the kernel rejects unsupported attributes of route
     /// requests instead of silently ignoring them. By default,
     /// `NETLINK_GET_STRICT_CHK` is not enabled.
-    pub fn set_netlink_get_strict_chk(&self, value: bool) -> io::Result<()> {
-        self.socket_ref()
-            .socket_ref()
-            .set_netlink_get_strict_chk(value)
+    pub fn set_netlink_strict_chk(&self, value: bool) -> io::Result<()> {
+        self.socket_ref().socket_ref().set_netlink_strict_chk(value)
     }
 
     pub(crate) fn poll_send_messages(
@@ -384,7 +383,9 @@ where
                     // hence closing the channel and signaling the
                     // handle that no more messages are expected.
                     Done(done) => {
-                        if !self.forward_done && done.code == 0 {
+                        if !self.forward_done
+                            && done.code.is_none_or(|code| code == 0)
+                        {
                             trace!(
                                 "Not forwarding successful Done message to the \
                                 handle"
@@ -563,7 +564,6 @@ mod tests {
     };
 
     use futures_util::StreamExt;
-    use libc::NETLINK_ROUTE as NETLINK_ROUTE_RAW;
     use netlink_packet_core::{
         DecodeError, DoneMessage, EmitWriter, Emitable, EncodeError,
         EncodeErrorKind, NLM_F_ACK, NLM_F_REQUEST, NetlinkDeserializable,
@@ -578,7 +578,7 @@ mod tests {
         sys::{AsyncSocket, SocketAddr, TokioSocket},
     };
 
-    const NETLINK_ROUTE: isize = NETLINK_ROUTE_RAW as isize;
+    const NETLINK_ROUTE: i32 = libc::NETLINK_ROUTE;
 
     #[derive(Debug)]
     struct Fake;
@@ -616,13 +616,15 @@ mod tests {
         message
     }
 
-    fn done(code: i32) -> NetlinkMessage<Fake> {
-        let mut done = DoneMessage::default();
-        done.code = code;
+    fn done_message(done: DoneMessage) -> NetlinkMessage<Fake> {
         NetlinkMessage::new(
             NetlinkHeader::default(),
             NetlinkPayload::Done(done),
         )
+    }
+
+    fn done(code: i32) -> NetlinkMessage<Fake> {
+        done_message(DoneMessage::new(code))
     }
 
     fn forward_final_response(
@@ -681,7 +683,7 @@ mod tests {
     }
 
     impl FailingSocket {
-        fn new(protocol: isize, failure: Failure) -> Self {
+        fn new(protocol: i32, failure: Failure) -> Self {
             Self {
                 inner: TokioSocket::new(protocol).unwrap(),
                 failure,
@@ -694,9 +696,9 @@ mod tests {
             self.inner.socket_ref()
         }
 
-        fn new(protocol: isize) -> io::Result<Self> {
+        fn from_socket(socket: Socket) -> io::Result<Self> {
             Ok(Self {
-                inner: TokioSocket::new(protocol)?,
+                inner: TokioSocket::from_socket(socket)?,
                 failure: Failure::Send,
             })
         }
@@ -761,13 +763,6 @@ mod tests {
     }
 
     impl PendingSocket {
-        fn new(protocol: isize) -> io::Result<Self> {
-            Ok(Self {
-                inner: Socket::new(protocol)?,
-                sent: Arc::new(AtomicUsize::new(0)),
-            })
-        }
-
         fn sent(&self) -> usize {
             self.sent.load(Ordering::SeqCst)
         }
@@ -778,8 +773,11 @@ mod tests {
             &self.inner
         }
 
-        fn new(protocol: isize) -> io::Result<Self> {
-            Self::new(protocol)
+        fn from_socket(socket: Socket) -> io::Result<Self> {
+            Ok(Self {
+                inner: socket,
+                sent: Arc::new(AtomicUsize::new(0)),
+            })
         }
 
         fn poll_send(
@@ -863,7 +861,7 @@ mod tests {
         conn.set_cap_ack(false).unwrap();
         assert!(!conn.get_cap_ack().unwrap());
 
-        conn.set_netlink_get_strict_chk(true).unwrap();
+        conn.set_netlink_strict_chk(true).unwrap();
     }
 
     #[tokio::test]
@@ -1060,7 +1058,7 @@ mod tests {
         assert!(matches!(
             message.payload,
             NetlinkPayload::Done(DoneMessage { code, .. })
-                if code == -libc::EINVAL
+                if code == Some(-libc::EINVAL)
         ));
     }
 
@@ -1074,7 +1072,27 @@ mod tests {
         let message = forward_final_response(done(0), true).unwrap();
         assert!(matches!(
             message.payload,
-            NetlinkPayload::Done(DoneMessage { code, .. }) if code == 0
+            NetlinkPayload::Done(DoneMessage { code, .. })
+                if code == Some(0)
+        ));
+    }
+
+    #[tokio::test]
+    async fn done_without_code_is_not_forwarded_by_default() {
+        assert!(
+            forward_final_response(done_message(DoneMessage::empty()), false)
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn done_without_code_is_forwarded_when_enabled() {
+        let message =
+            forward_final_response(done_message(DoneMessage::empty()), true)
+                .unwrap();
+        assert!(matches!(
+            message.payload,
+            NetlinkPayload::Done(DoneMessage { code: None, .. })
         ));
     }
 }

@@ -392,9 +392,9 @@ mod tests {
             &self.inner
         }
 
-        fn new(protocol: isize) -> io::Result<Self> {
+        fn from_socket(socket: netlink_sys::Socket) -> io::Result<Self> {
             Ok(Self {
-                inner: netlink_sys::Socket::new(protocol)?,
+                inner: socket,
                 datagram: Vec::new(),
             })
         }
