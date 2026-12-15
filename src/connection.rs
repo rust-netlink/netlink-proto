@@ -436,13 +436,19 @@ where
 {
     /// Record a terminal error and deliver it to every observer.
     fn terminate(&mut self, error: &NetlinkProtoError) {
+        if let Some(requests_rx) = self.requests_rx.as_mut() {
+            requests_rx.close();
+        }
+        if let Some(cancellations_rx) = self.cancellations_rx.as_mut() {
+            cancellations_rx.close();
+        }
+        self.shared.set_closed(Some(error.duplicate()));
         self.protocol.fail_pending(|metadata| {
             let _ = metadata.unbounded_send(Err(error.duplicate()));
         });
         if let Some(tx) = self.unsolicited_messages_tx.take() {
             let _ = tx.unbounded_send(Err(error.duplicate()));
         }
-        self.shared.set_closed(Some(error.duplicate()));
     }
 }
 
@@ -557,13 +563,13 @@ mod tests {
         io,
         pin::Pin,
         sync::{
-            Arc,
+            Arc, Mutex,
             atomic::{AtomicUsize, Ordering},
         },
         task::{Context, Poll, Wake, Waker},
     };
 
-    use futures_util::StreamExt;
+    use futures_util::{Stream, StreamExt};
     use netlink_packet_core::{
         DecodeError, DoneMessage, EmitWriter, Emitable, EncodeError,
         EncodeErrorKind, NLM_F_ACK, NLM_F_REQUEST, NetlinkDeserializable,
@@ -837,6 +843,60 @@ mod tests {
         fn wake(self: Arc<Self>) {
             self.0.fetch_add(1, Ordering::SeqCst);
         }
+    }
+
+    struct NotifyOnWake {
+        handle: crate::ConnectionHandle<Fake>,
+        notify_result: Arc<Mutex<Option<Result<(), NetlinkProtoError>>>>,
+    }
+
+    impl Wake for NotifyOnWake {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            let mut notify_result = self.notify_result.lock().unwrap();
+            if notify_result.is_none() {
+                *notify_result =
+                    Some(self.handle.notify(request(), SocketAddr::new(0, 0)));
+            }
+        }
+    }
+
+    #[test]
+    fn terminal_error_is_published_before_response_stream_wakes() {
+        let (mut conn, handle, _messages) =
+            from_socket_with_codec::<Fake, PendingSocket, crate::NetlinkCodec>(
+                PendingSocket::new(NETLINK_ROUTE).unwrap(),
+            );
+        let mut response =
+            handle.request(request(), SocketAddr::new(0, 0)).unwrap();
+        assert!(poll_once(&mut conn).is_pending());
+
+        let notify_result = Arc::new(Mutex::new(None));
+        let waker = Waker::from(Arc::new(NotifyOnWake {
+            handle: handle.clone(),
+            notify_result: notify_result.clone(),
+        }));
+        let mut cx = Context::from_waker(&waker);
+        assert!(Pin::new(&mut response).poll_next(&mut cx).is_pending());
+
+        let error = NetlinkProtoError::SocketIo(io::Error::new(
+            io::ErrorKind::BrokenPipe,
+            "test",
+        ));
+        conn.terminate(&error);
+
+        let result = notify_result
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the terminal error should wake the response stream");
+        assert!(
+            matches!(result, Err(NetlinkProtoError::SocketIo(_))),
+            "notify raced termination and returned: {result:?}"
+        );
     }
 
     #[tokio::test]
