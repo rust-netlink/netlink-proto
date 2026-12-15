@@ -65,6 +65,8 @@ where
     /// Channel used to transmit to the ConnectionHandle the unsolicited
     /// messages received from the socket (multicast messages for instance).
     unsolicited_messages_tx: Option<UnboundedSender<UnsolicitedItem<T>>>,
+    /// Signals when the unsolicited stream is closed or dropped.
+    unsolicited_close_rx: Option<UnboundedReceiver<()>>,
     shared: Arc<Shared>,
     socket_closed: bool,
     forward_noop: bool,
@@ -82,6 +84,7 @@ where
         requests_rx: UnboundedReceiver<Request<T>>,
         cancellations_rx: UnboundedReceiver<RequestToken>,
         unsolicited_messages_tx: UnboundedSender<UnsolicitedItem<T>>,
+        unsolicited_close_rx: UnboundedReceiver<()>,
         shared: Arc<Shared>,
         protocol: i32,
     ) -> Result<Self, NetlinkProtoError> {
@@ -92,6 +95,7 @@ where
             requests_rx: Some(requests_rx),
             cancellations_rx: Some(cancellations_rx),
             unsolicited_messages_tx: Some(unsolicited_messages_tx),
+            unsolicited_close_rx: Some(unsolicited_close_rx),
             shared,
             socket_closed: false,
             forward_noop: false,
@@ -298,6 +302,18 @@ where
         }
     }
 
+    pub(crate) fn poll_unsolicited_close(&mut self, cx: &mut Context) {
+        let closed = match self.unsolicited_close_rx.as_mut() {
+            Some(stream) => {
+                matches!(Pin::new(stream).poll_next(cx), Poll::Ready(_))
+            }
+            None => false,
+        };
+        if closed {
+            let _ = self.unsolicited_close_rx.take();
+        }
+    }
+
     pub(crate) fn forward_unsolicited_messages(&mut self) {
         if self.unsolicited_messages_tx.is_none() {
             while let Some((message, source)) =
@@ -462,6 +478,7 @@ where
         requests_rx: UnboundedReceiver<Request<T>>,
         cancellations_rx: UnboundedReceiver<RequestToken>,
         unsolicited_messages_tx: UnboundedSender<UnsolicitedItem<T>>,
+        unsolicited_close_rx: UnboundedReceiver<()>,
         shared: Arc<Shared>,
         socket: S,
     ) -> Self {
@@ -471,6 +488,7 @@ where
             requests_rx: Some(requests_rx),
             cancellations_rx: Some(cancellations_rx),
             unsolicited_messages_tx: Some(unsolicited_messages_tx),
+            unsolicited_close_rx: Some(unsolicited_close_rx),
             shared,
             socket_closed: false,
             forward_noop: false,
@@ -494,6 +512,9 @@ where
 
         trace!("reading incoming messages");
         let read_error = pinned.poll_read_messages(cx);
+
+        trace!("polling unsolicited stream state");
+        pinned.poll_unsolicited_close(cx);
 
         trace!("forwarding unsolicited messages to the connection handle");
         pinned.forward_unsolicited_messages();
@@ -905,6 +926,56 @@ mod tests {
         let join_handle = tokio::spawn(conn);
         time::sleep(time::Duration::from_millis(200)).await;
         assert!(join_handle.is_finished());
+    }
+
+    #[test]
+    fn closing_unsolicited_stream_wakes_parked_connection() {
+        let (mut conn, handle, mut messages) =
+            from_socket_with_codec::<Fake, PendingSocket, crate::NetlinkCodec>(
+                PendingSocket::new(NETLINK_ROUTE).unwrap(),
+            );
+        drop(handle);
+
+        let wake_count = Arc::new(AtomicUsize::new(0));
+        let waker = Waker::from(Arc::new(CountingWaker(wake_count.clone())));
+        let mut cx = Context::from_waker(&waker);
+        assert!(Pin::new(&mut conn).poll(&mut cx).is_pending());
+
+        messages.close();
+
+        assert!(
+            wake_count.load(Ordering::SeqCst) > 0,
+            "closing the unsolicited stream must wake the connection"
+        );
+        assert!(matches!(
+            Pin::new(&mut conn).poll(&mut cx),
+            Poll::Ready(Ok(()))
+        ));
+    }
+
+    #[test]
+    fn dropping_unsolicited_stream_wakes_parked_connection() {
+        let (mut conn, handle, messages) =
+            from_socket_with_codec::<Fake, PendingSocket, crate::NetlinkCodec>(
+                PendingSocket::new(NETLINK_ROUTE).unwrap(),
+            );
+        drop(handle);
+
+        let wake_count = Arc::new(AtomicUsize::new(0));
+        let waker = Waker::from(Arc::new(CountingWaker(wake_count.clone())));
+        let mut cx = Context::from_waker(&waker);
+        assert!(Pin::new(&mut conn).poll(&mut cx).is_pending());
+
+        drop(messages);
+
+        assert!(
+            wake_count.load(Ordering::SeqCst) > 0,
+            "dropping the unsolicited stream must wake the connection"
+        );
+        assert!(matches!(
+            Pin::new(&mut conn).poll(&mut cx),
+            Poll::Ready(Ok(()))
+        ));
     }
 
     #[tokio::test]
