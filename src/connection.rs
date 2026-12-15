@@ -440,7 +440,8 @@ where
 
     pub(crate) fn should_shut_down(&self) -> bool {
         self.socket_closed
-            || (self.unsolicited_messages_tx.is_none()
+            || (!self.socket.has_pending_writes()
+                && self.unsolicited_messages_tx.is_none()
                 && self.requests_rx.is_none()
                 && self.protocol.is_idle())
     }
@@ -585,7 +586,7 @@ mod tests {
         pin::Pin,
         sync::{
             Arc, Mutex,
-            atomic::{AtomicUsize, Ordering},
+            atomic::{AtomicBool, AtomicUsize, Ordering},
         },
         task::{Context, Poll, Wake, Waker},
     };
@@ -787,9 +788,30 @@ mod tests {
     struct PendingSocket {
         inner: Socket,
         sent: Arc<AtomicUsize>,
+        writable: AtomicBool,
     }
 
     impl PendingSocket {
+        fn new(protocol: i32) -> io::Result<Self> {
+            Ok(Self {
+                inner: Socket::new(protocol)?,
+                sent: Arc::new(AtomicUsize::new(0)),
+                writable: AtomicBool::new(true),
+            })
+        }
+
+        fn new_blocked(protocol: i32) -> io::Result<Self> {
+            Ok(Self {
+                inner: Socket::new(protocol)?,
+                sent: Arc::new(AtomicUsize::new(0)),
+                writable: AtomicBool::new(false),
+            })
+        }
+
+        fn set_writable(&self) {
+            self.writable.store(true, Ordering::SeqCst);
+        }
+
         fn sent(&self) -> usize {
             self.sent.load(Ordering::SeqCst)
         }
@@ -804,6 +826,7 @@ mod tests {
             Ok(Self {
                 inner: socket,
                 sent: Arc::new(AtomicUsize::new(0)),
+                writable: AtomicBool::new(true),
             })
         }
 
@@ -822,6 +845,9 @@ mod tests {
             buf: &[u8],
             _addr: &SocketAddr,
         ) -> Poll<io::Result<usize>> {
+            if !self.writable.load(Ordering::SeqCst) {
+                return Poll::Pending;
+            }
             self.sent.fetch_add(1, Ordering::SeqCst);
             Poll::Ready(Ok(buf.len()))
         }
@@ -976,6 +1002,29 @@ mod tests {
             Pin::new(&mut conn).poll(&mut cx),
             Poll::Ready(Ok(()))
         ));
+    }
+
+    #[test]
+    fn pending_send_blocks_clean_shutdown_until_flushed() {
+        let (mut conn, handle, messages) =
+            from_socket_with_codec::<Fake, PendingSocket, crate::NetlinkCodec>(
+                PendingSocket::new_blocked(NETLINK_ROUTE).unwrap(),
+            );
+        handle.notify(request(), SocketAddr::new(0, 0)).unwrap();
+        drop(handle);
+        drop(messages);
+
+        let waker = futures_util::task::noop_waker();
+        let mut cx = Context::from_waker(&waker);
+        assert!(Pin::new(&mut conn).poll(&mut cx).is_pending());
+        assert_eq!(conn.socket_ref().sent(), 0);
+
+        conn.socket_ref().set_writable();
+        assert!(matches!(
+            Pin::new(&mut conn).poll(&mut cx),
+            Poll::Ready(Ok(()))
+        ));
+        assert_eq!(conn.socket_ref().sent(), 1);
     }
 
     #[tokio::test]
