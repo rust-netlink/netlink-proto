@@ -4,7 +4,7 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex},
-    task::{Context, Poll, Waker},
+    task::{Context, Poll, Wake, Waker},
 };
 
 use crate::NetlinkProtoError;
@@ -23,7 +23,9 @@ pub(crate) struct Shared {
 #[derive(Debug)]
 struct State {
     terminal: Terminal,
-    wakers: Vec<Waker>,
+    shutdown_requested: bool,
+    closed_wakers: Vec<Waker>,
+    connection_waker: Option<Waker>,
 }
 
 #[derive(Debug)]
@@ -34,14 +36,57 @@ enum Terminal {
     },
 }
 
+impl Wake for Shared {
+    fn wake(self: Arc<Self>) {
+        let waker = self.lock().connection_waker.take();
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+}
+
 impl Shared {
     pub(crate) fn new() -> Self {
         Shared {
             state: Mutex::new(State {
                 terminal: Terminal::Running,
-                wakers: Vec::new(),
+                shutdown_requested: false,
+                closed_wakers: Vec::new(),
+                connection_waker: None,
             }),
         }
+    }
+
+    /// Channel senders can retain the receiver's waker after it is dropped.
+    /// Give the channels a forwarding waker so `set_closed` can release the
+    /// connection task even when handles and streams outlive it.
+    pub(crate) fn channel_waker(self: &Arc<Self>, task: &Waker) -> Waker {
+        // Cloning or dropping a waker can call back into the handle.
+        let task = task.clone();
+        let previous = self.lock().connection_waker.replace(task);
+        drop(previous);
+        Waker::from(self.clone())
+    }
+
+    /// Request a graceful shutdown, waking the connection future.
+    pub(crate) fn request_shutdown(&self) {
+        let waker = {
+            let mut state = self.lock();
+            if state.shutdown_requested
+                || !matches!(state.terminal, Terminal::Running)
+            {
+                return;
+            }
+            state.shutdown_requested = true;
+            state.connection_waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    pub(crate) fn shutdown_requested(&self) -> bool {
+        self.lock().shutdown_requested
     }
 
     /// Record that the connection terminated, waking every observer.
@@ -49,14 +94,21 @@ impl Shared {
     /// Only the first call has an effect; subsequent calls (for instance from
     /// `Connection::drop`) are ignored.
     pub(crate) fn set_closed(&self, error: Option<NetlinkProtoError>) {
-        let mut state = self.lock();
-        if !matches!(&state.terminal, Terminal::Running) {
-            return;
-        }
-        state.terminal = Terminal::Closed {
-            error: error.map(Arc::new),
+        let (wakers, connection_waker) = {
+            let mut state = self.lock();
+            if !matches!(&state.terminal, Terminal::Running) {
+                return;
+            }
+            state.terminal = Terminal::Closed {
+                error: error.map(Arc::new),
+            };
+            (
+                std::mem::take(&mut state.closed_wakers),
+                state.connection_waker.take(),
+            )
         };
-        for waker in state.wakers.drain(..) {
+        drop(connection_waker);
+        for waker in wakers {
             waker.wake();
         }
     }
@@ -65,12 +117,16 @@ impl Shared {
         &self,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), Arc<NetlinkProtoError>>> {
+        let waker = cx.waker().clone();
         let mut state = self.lock();
         match &state.terminal {
             Terminal::Running => {
-                if !state.wakers.iter().any(|waker| waker.will_wake(cx.waker()))
+                if !state
+                    .closed_wakers
+                    .iter()
+                    .any(|registered| registered.will_wake(&waker))
                 {
-                    state.wakers.push(cx.waker().clone());
+                    state.closed_wakers.push(waker);
                 }
                 Poll::Pending
             }
@@ -114,5 +170,102 @@ impl Future for Closed {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         self.shared.poll_closed(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        task::{Wake, Waker},
+    };
+
+    use super::Shared;
+
+    struct TrackingWaker {
+        dropped: Arc<AtomicBool>,
+        woken: AtomicBool,
+    }
+
+    impl TrackingWaker {
+        fn new(dropped: Arc<AtomicBool>) -> Arc<Self> {
+            Arc::new(Self {
+                dropped,
+                woken: AtomicBool::new(false),
+            })
+        }
+    }
+
+    impl Wake for TrackingWaker {
+        fn wake(self: Arc<Self>) {
+            self.woken.store(true, Ordering::SeqCst);
+        }
+    }
+
+    impl Drop for TrackingWaker {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn requesting_shutdown_wakes_registered_connection() {
+        let shared = Arc::new(Shared::new());
+        let tracker = TrackingWaker::new(Arc::new(AtomicBool::new(false)));
+        let waker = Waker::from(tracker.clone());
+        let _ = shared.channel_waker(&waker);
+        assert!(!shared.shutdown_requested());
+
+        shared.request_shutdown();
+
+        assert!(tracker.woken.load(Ordering::SeqCst));
+        assert!(shared.shutdown_requested());
+    }
+
+    #[test]
+    fn replacing_waker_allows_reentrant_shutdown() {
+        struct ShutdownOnDrop(Arc<Shared>);
+
+        impl Wake for ShutdownOnDrop {
+            fn wake(self: Arc<Self>) {
+                panic!("shutdown must wake the replacement task");
+            }
+        }
+
+        impl Drop for ShutdownOnDrop {
+            fn drop(&mut self) {
+                // Fail instead of deadlocking if the lock is still held.
+                assert!(self.0.state.try_lock().is_ok());
+                self.0.request_shutdown();
+            }
+        }
+
+        let shared = Arc::new(Shared::new());
+        {
+            let waker = Waker::from(Arc::new(ShutdownOnDrop(shared.clone())));
+            let _ = shared.channel_waker(&waker);
+        }
+        let tracker = TrackingWaker::new(Arc::new(AtomicBool::new(false)));
+        let waker = Waker::from(tracker.clone());
+        let _ = shared.channel_waker(&waker);
+        assert!(tracker.woken.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn closing_drops_registered_connection_waker() {
+        let shared = Arc::new(Shared::new());
+        let dropped = Arc::new(AtomicBool::new(false));
+
+        {
+            let waker = Waker::from(TrackingWaker::new(dropped.clone()));
+            let _ = shared.channel_waker(&waker);
+        }
+
+        shared.set_closed(None);
+
+        assert!(dropped.load(Ordering::SeqCst));
     }
 }

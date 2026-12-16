@@ -71,6 +71,7 @@ where
             ..
         } = Pin::get_mut(self);
 
+        let mut received = false;
         loop {
             match C::decode::<T>(&reader[*reader_offset..*reader_end]) {
                 Ok(Some((item, consumed))) => {
@@ -99,6 +100,13 @@ where
             *reader_offset = 0;
             *reader_end = 0;
 
+            // A stream of discarded datagrams must not keep a single
+            // poll_next call busy forever.
+            if received {
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            received = true;
             let (len, addr) = match ready!(socket.poll_recv_from(cx, reader)) {
                 Ok(result) => result,
                 // When receiving messages in multicast mode (i.e. we

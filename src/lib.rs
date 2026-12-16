@@ -221,6 +221,103 @@
 //! }
 //! # }
 //! ```
+//!
+//! # Closing a connection
+//!
+//! The [`Connection`] future keeps running until one of the following
+//! happens:
+//!
+//! - **Every handle and the unsolicited stream are dropped.** Once every
+//!   [`ConnectionHandle`] clone is dropped and the [`NetlinkUnsolicitedStream`]
+//!   is dropped or closed, the connection sends the requests already queued,
+//!   waits for pending responses, and resolves to `Ok(())`. As long as the
+//!   unsolicited stream is alive, the connection keeps running so that
+//!   multicast messages are still received, even if no handle is left.
+//! - **[`ConnectionHandle::shutdown`] is called.** New requests are rejected on
+//!   every clone of the handle. Queued requests and pending responses are still
+//!   handled as above, but the unsolicited stream no longer keeps the
+//!   connection running: once the shutdown finishes, the stream ends after its
+//!   queued messages have been read. Use this when the unsolicited stream is
+//!   owned by another task.
+//! - **The `Connection` future is dropped**, for instance because its task was
+//!   aborted. Pending response streams and the unsolicited stream receive
+//!   [`NetlinkProtoError::ConnectionClosed`] as their final item.
+//! - **The socket fails.** The error is delivered as the final item of pending
+//!   response streams and of the unsolicited stream, and the future resolves to
+//!   `Err`.
+//!
+//! [`ConnectionHandle::closed`] resolves once the connection has terminated: to
+//! `Ok(())` after a clean shutdown, or to the error otherwise. In the first two
+//! cases, a pending request whose reply never arrives keeps the connection
+//! running; drop or close its [`NetlinkResponseStream`] to stop waiting for
+//! it.
+//!
+//! This example stops a connection whose unsolicited stream is read by
+//! another task:
+//!
+//! ```rust,no_run
+//! # #[cfg(feature = "tokio_socket")]
+//! # mod example {
+//! # use netlink_proto::packet_core::{
+//! #     DecodeError, EmitWriter, Emitable, EncodeError, NetlinkDeserializable,
+//! #     NetlinkHeader, NetlinkMessagePayload,
+//! # };
+//! # #[derive(Debug)]
+//! # struct Message;
+//! # impl Emitable for Message {
+//! #     fn emit_value(
+//! #         &self,
+//! #         _out: &mut EmitWriter<'_>,
+//! #     ) -> Result<(), EncodeError> {
+//! #         Ok(())
+//! #     }
+//! # }
+//! # impl NetlinkMessagePayload for Message {
+//! #     fn message_type(&self) -> u16 {
+//! #         0
+//! #     }
+//! # }
+//! # impl NetlinkDeserializable for Message {
+//! #     fn deserialize(
+//! #         _header: &NetlinkHeader,
+//! #         _payload: &[u8],
+//! #     ) -> Result<Self, DecodeError> {
+//! #         Ok(Message)
+//! #     }
+//! # }
+//! use futures_util::StreamExt;
+//! use netlink_proto::new_connection;
+//!
+//! #[tokio::main]
+//! async fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     // `Message` is the payload type of the protocol, for instance
+//!     // `netlink_packet_route::RouteNetlinkMessage`.
+//!     let (conn, handle, mut messages) =
+//!         new_connection::<Message>(libc::NETLINK_ROUTE)?;
+//!     let conn = tokio::spawn(conn);
+//!
+//!     // This task owns the unsolicited stream, so dropping `handle` alone
+//!     // would not stop the connection.
+//!     let listener = tokio::spawn(async move {
+//!         while let Some(item) = messages.next().await {
+//!             match item {
+//!                 Ok((message, _source)) => println!("{message:?}"),
+//!                 Err(e) => eprintln!("connection error: {e}"),
+//!             }
+//!         }
+//!     });
+//!
+//!     // Send requests through `handle` here.
+//!
+//!     // Reject new requests, finish the pending ones, then stop.
+//!     handle.shutdown().await?;
+//!     // The unsolicited stream ends once the shutdown has finished.
+//!     listener.await?;
+//!     conn.await??;
+//!     Ok(())
+//! }
+//! # }
+//! ```
 mod codecs;
 pub use crate::codecs::{NetlinkCodec, NetlinkMessageCodec};
 
