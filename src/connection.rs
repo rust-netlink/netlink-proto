@@ -25,6 +25,8 @@ use crate::{
     sys::AsyncSocket,
 };
 
+const MAX_MESSAGES_PER_POLL: usize = 64;
+
 #[cfg(all(not(feature = "tokio_socket"), feature = "async_io_socket"))]
 pub(crate) use netlink_sys::AsyncIoSocket as DefaultSocket;
 #[cfg(feature = "tokio_socket")]
@@ -49,6 +51,9 @@ pub(crate) type DefaultSocket = ();
 /// Encode errors are not fatal: they are reported synchronously by the
 /// [`ConnectionHandle`](crate::ConnectionHandle) method that submits the
 /// request.
+///
+/// See [Closing a connection](crate#closing-a-connection) for how the
+/// connection terminates cleanly.
 pub struct Connection<T, S = DefaultSocket, C = NetlinkCodec>
 where
     T: Debug + NetlinkMessagePayload + NetlinkDeserializable,
@@ -245,7 +250,7 @@ where
         cx: &mut Context,
     ) -> Option<NetlinkProtoError> {
         trace!("poll_read_messages called");
-        loop {
+        for _ in 0..MAX_MESSAGES_PER_POLL {
             trace!("polling socket");
             match Pin::new(&mut self.socket).poll_next(cx) {
                 Poll::Ready(Some(Ok((message, addr)))) => {
@@ -268,6 +273,10 @@ where
                 }
             }
         }
+        // A busy socket must leave time for requests and shutdown. We did
+        // not reach Pending, so the socket may not wake us for the next batch.
+        cx.waker().wake_by_ref();
+        None
     }
 
     pub(crate) fn poll_requests(&mut self, cx: &mut Context) {
@@ -441,9 +450,10 @@ where
     pub(crate) fn should_shut_down(&self) -> bool {
         self.socket_closed
             || (!self.socket.has_pending_writes()
-                && self.unsolicited_messages_tx.is_none()
                 && self.requests_rx.is_none()
-                && self.protocol.is_idle())
+                && self.protocol.is_idle()
+                && (self.unsolicited_messages_tx.is_none()
+                    || self.shared.shutdown_requested()))
     }
 }
 
@@ -514,8 +524,11 @@ where
         trace!("reading incoming messages");
         let read_error = pinned.poll_read_messages(cx);
 
+        let channel_waker = pinned.shared.channel_waker(cx.waker());
+        let mut channel_cx = Context::from_waker(&channel_waker);
+
         trace!("polling unsolicited stream state");
-        pinned.poll_unsolicited_close(cx);
+        pinned.poll_unsolicited_close(&mut channel_cx);
 
         trace!("forwarding unsolicited messages to the connection handle");
         pinned.forward_unsolicited_messages();
@@ -526,8 +539,8 @@ where
         pinned.forward_responses();
 
         trace!("handling requests");
-        pinned.poll_requests(cx);
-        pinned.poll_cancellations(cx);
+        pinned.poll_requests(&mut channel_cx);
+        pinned.poll_cancellations(&mut channel_cx);
 
         // Forward whatever was read before the failure, then stop. Requests
         // are polled first so that already-submitted ones are registered and
@@ -549,6 +562,7 @@ where
         trace!("done polling Connection");
 
         if pinned.should_shut_down() {
+            let _ = pinned.unsolicited_messages_tx.take();
             pinned.shared.set_closed(None);
             Poll::Ready(Ok(()))
         } else {
@@ -580,6 +594,7 @@ where
 #[cfg(all(test, feature = "tokio_socket"))]
 mod tests {
     use std::{
+        collections::VecDeque,
         fmt::Debug,
         future::Future,
         io,
@@ -784,27 +799,23 @@ mod tests {
         }
     }
 
-    /// A socket that accepts outgoing messages but never receives any.
+    /// A socket that stays pending once its queued datagrams are exhausted.
     struct PendingSocket {
         inner: Socket,
         sent: Arc<AtomicUsize>,
         writable: AtomicBool,
+        incoming: Mutex<VecDeque<Vec<u8>>>,
     }
 
     impl PendingSocket {
         fn new(protocol: i32) -> io::Result<Self> {
-            Ok(Self {
-                inner: Socket::new(protocol)?,
-                sent: Arc::new(AtomicUsize::new(0)),
-                writable: AtomicBool::new(true),
-            })
+            Self::from_socket(Socket::new(protocol)?)
         }
 
         fn new_blocked(protocol: i32) -> io::Result<Self> {
             Ok(Self {
-                inner: Socket::new(protocol)?,
-                sent: Arc::new(AtomicUsize::new(0)),
                 writable: AtomicBool::new(false),
+                ..Self::new(protocol)?
             })
         }
 
@@ -827,6 +838,7 @@ mod tests {
                 inner: socket,
                 sent: Arc::new(AtomicUsize::new(0)),
                 writable: AtomicBool::new(true),
+                incoming: Mutex::default(),
             })
         }
 
@@ -863,9 +875,14 @@ mod tests {
         fn poll_recv_from(
             &self,
             _cx: &mut Context<'_>,
-            _buf: &mut [u8],
+            buf: &mut [u8],
         ) -> Poll<io::Result<(usize, SocketAddr)>> {
-            Poll::Pending
+            let Some(datagram) = self.incoming.lock().unwrap().pop_front()
+            else {
+                return Poll::Pending;
+            };
+            buf[..datagram.len()].copy_from_slice(&datagram);
+            Poll::Ready(Ok((datagram.len(), SocketAddr::new(0, 0))))
         }
 
         fn poll_recv_from_full(
@@ -1005,6 +1022,92 @@ mod tests {
     }
 
     #[test]
+    fn explicit_shutdown_terminates_connection_with_live_unsolicited_stream() {
+        let (mut conn, handle, mut messages) =
+            from_socket_with_codec::<Fake, PendingSocket, crate::NetlinkCodec>(
+                PendingSocket::new(NETLINK_ROUTE).unwrap(),
+            );
+
+        let wake_count = Arc::new(AtomicUsize::new(0));
+        let task = Arc::new(CountingWaker(wake_count.clone()));
+        let weak_task = Arc::downgrade(&task);
+        let waker = Waker::from(task);
+        let mut cx = Context::from_waker(&waker);
+        assert!(Pin::new(&mut conn).poll(&mut cx).is_pending());
+
+        let other_handle = handle.clone();
+        let mut closed = handle.shutdown();
+        assert!(
+            wake_count.load(Ordering::SeqCst) > 0,
+            "shutdown must wake the parked connection"
+        );
+        let request_error = other_handle
+            .notify(request(), SocketAddr::new(0, 0))
+            .unwrap_err();
+        assert!(matches!(request_error, NetlinkProtoError::ConnectionClosed));
+
+        // Keep the handles alive so that only `shutdown()` can terminate the
+        // connection.
+        assert!(matches!(
+            Pin::new(&mut conn).poll(&mut cx),
+            Poll::Ready(Ok(()))
+        ));
+        drop(conn);
+
+        assert!(matches!(
+            Pin::new(&mut messages).poll_next(&mut cx),
+            Poll::Ready(None)
+        ));
+        assert!(matches!(
+            Pin::new(&mut closed).poll(&mut cx),
+            Poll::Ready(Ok(()))
+        ));
+        drop(waker);
+        assert!(
+            weak_task.upgrade().is_none(),
+            "live handles and streams must not retain the connection task"
+        );
+    }
+
+    #[test]
+    fn busy_socket_yields_and_allows_shutdown() {
+        const BACKLOG: usize = 1024;
+        let mut datagram = Vec::new();
+        crate::NetlinkCodec::encode(&done(0), &mut datagram).unwrap();
+        // Exercise both unsolicited messages and datagrams the codec skips.
+        for data in [datagram, Vec::new()] {
+            let expect_message = !data.is_empty();
+            let mut socket = PendingSocket::new(NETLINK_ROUTE).unwrap();
+            socket.incoming = Mutex::new(vec![data; BACKLOG].into());
+            let (mut conn, handle, mut messages) =
+                crate::from_socket::<Fake, _>(socket);
+            let wake_count = Arc::new(AtomicUsize::new(0));
+            let waker =
+                Waker::from(Arc::new(CountingWaker(wake_count.clone())));
+            let mut cx = Context::from_waker(&waker);
+
+            assert!(Pin::new(&mut conn).poll(&mut cx).is_pending());
+            assert!(wake_count.load(Ordering::SeqCst) > 0);
+            if expect_message {
+                assert!(matches!(
+                    Pin::new(&mut messages).poll_next(&mut cx),
+                    Poll::Ready(Some(Ok(_)))
+                ));
+            }
+
+            handle.notify(request(), SocketAddr::new(0, 0)).unwrap();
+            handle.shutdown();
+            assert!(matches!(
+                Pin::new(&mut conn).poll(&mut cx),
+                Poll::Ready(Ok(()))
+            ));
+            assert_eq!(conn.socket_ref().sent(), 1);
+            let remaining = conn.socket_ref().incoming.lock().unwrap().len();
+            assert!((1..BACKLOG).contains(&remaining));
+        }
+    }
+
+    #[test]
     fn pending_send_blocks_clean_shutdown_until_flushed() {
         let (mut conn, handle, messages) =
             from_socket_with_codec::<Fake, PendingSocket, crate::NetlinkCodec>(
@@ -1025,6 +1128,37 @@ mod tests {
             Poll::Ready(Ok(()))
         ));
         assert_eq!(conn.socket_ref().sent(), 1);
+    }
+
+    #[test]
+    fn explicit_shutdown_waits_for_pending_writes() {
+        let (mut conn, handle, mut messages) =
+            from_socket_with_codec::<Fake, PendingSocket, crate::NetlinkCodec>(
+                PendingSocket::new_blocked(NETLINK_ROUTE).unwrap(),
+            );
+        handle.notify(request(), SocketAddr::new(0, 0)).unwrap();
+        let mut closed = handle.shutdown();
+
+        let waker = futures_util::task::noop_waker();
+        let mut cx = Context::from_waker(&waker);
+        assert!(Pin::new(&mut conn).poll(&mut cx).is_pending());
+        assert_eq!(conn.socket_ref().sent(), 0);
+        assert!(Pin::new(&mut closed).poll(&mut cx).is_pending());
+
+        conn.socket_ref().set_writable();
+        assert!(matches!(
+            Pin::new(&mut conn).poll(&mut cx),
+            Poll::Ready(Ok(()))
+        ));
+        assert_eq!(conn.socket_ref().sent(), 1);
+        assert!(matches!(
+            Pin::new(&mut messages).poll_next(&mut cx),
+            Poll::Ready(None)
+        ));
+        assert!(matches!(
+            Pin::new(&mut closed).poll(&mut cx),
+            Poll::Ready(Ok(()))
+        ));
     }
 
     #[tokio::test]
@@ -1167,6 +1301,36 @@ mod tests {
         drop(response);
         let _ = poll_once(&mut conn);
         assert_eq!(conn.protocol.pending_request_count(), 0);
+    }
+
+    #[test]
+    fn explicit_shutdown_waits_for_pending_request() {
+        let (mut conn, handle, _messages) =
+            from_socket_with_codec::<Fake, PendingSocket, crate::NetlinkCodec>(
+                PendingSocket::new(NETLINK_ROUTE).unwrap(),
+            );
+
+        let response =
+            handle.request(request(), SocketAddr::new(0, 0)).unwrap();
+        assert!(poll_once(&mut conn).is_pending());
+        assert_eq!(conn.protocol.pending_request_count(), 1);
+
+        let mut closed = handle.shutdown();
+        let wake_count = Arc::new(AtomicUsize::new(0));
+        let waker = Waker::from(Arc::new(CountingWaker(wake_count.clone())));
+        let mut cx = Context::from_waker(&waker);
+        assert!(Pin::new(&mut conn).poll(&mut cx).is_pending());
+        assert_eq!(conn.protocol.pending_request_count(), 1);
+        assert!(Pin::new(&mut closed).poll(&mut cx).is_pending());
+
+        drop(response);
+        assert!(wake_count.load(Ordering::SeqCst) > 0);
+        assert!(matches!(poll_once(&mut conn), Poll::Ready(Ok(()))));
+
+        assert!(matches!(
+            Pin::new(&mut closed).poll(&mut cx),
+            Poll::Ready(Ok(()))
+        ));
     }
 
     #[test]

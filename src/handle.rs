@@ -45,7 +45,6 @@ pub enum ReplyExpectation {
 /// It resolves to the error that caused the connection to stop, or `Ok(())`
 /// if the connection shut down cleanly.
 #[derive(Debug)]
-#[must_use = "futures do nothing unless polled"]
 pub struct ConnectionClosedFuture {
     closed: Closed,
 }
@@ -153,8 +152,33 @@ where
     ///
     /// It resolves to the error that caused the connection to stop, or
     /// `Ok(())` if the connection shut down cleanly.
+    #[must_use = "futures do nothing unless polled"]
     pub fn closed(&self) -> ConnectionClosedFuture {
         ConnectionClosedFuture::new(self.shared.clone())
+    }
+
+    /// Prevent new requests and gracefully shut down the connection.
+    ///
+    /// This affects every clone of the handle. Requests already accepted are
+    /// still sent, and shutdown waits for pending writes and responses to
+    /// finish. Dropping or closing an unanswered response stream cancels it
+    /// and allows shutdown to continue. Dropping the returned future does not
+    /// cancel the shutdown, so the returned future only needs to be awaited to
+    /// know when the connection has terminated.
+    ///
+    /// The unsolicited message stream remains available until the connection
+    /// has finished shutting down. It can then be drained to its end without
+    /// having to close or drop it first. Replies to messages that do not
+    /// expect a response, such as those sent with
+    /// [`ConnectionHandle::notify`], are forwarded to that stream only if they
+    /// arrive before the shutdown finishes; later replies are discarded.
+    ///
+    /// See [Closing a connection](crate#closing-a-connection) for the other
+    /// ways a connection terminates.
+    pub fn shutdown(&self) -> ConnectionClosedFuture {
+        self.requests_tx.close_channel();
+        self.shared.request_shutdown();
+        self.closed()
     }
 
     /// Send a new request and get the response as a stream of messages. Note
@@ -292,6 +316,11 @@ where
     {
         if let Some(error) = self.shared.terminal_error() {
             return Err(error);
+        }
+        // `send_request` would also fail, but checking here avoids consuming
+        // sequence numbers and encoding messages after `shutdown()`.
+        if self.requests_tx.is_closed() {
+            return Err(NetlinkProtoError::ConnectionClosed);
         }
         let (metadata, response) =
             unbounded::<Result<NetlinkMessage<T>, NetlinkProtoError>>();
