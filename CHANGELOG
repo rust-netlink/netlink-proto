@@ -1,4 +1,33 @@
 # Changelog
+## [1.0.0-rc4] - 2026-12-17
+### Breaking changes
+ - API break: rename the `smol_socket` feature and `sys::SmolSocket` to
+   `async_io_socket` and `sys::AsyncIoSocket`. (d0b2d6c)
+ - API break: connection constructors take the netlink protocol as `i32`
+   instead of `isize`. (d0b2d6c)
+ - API break: rename `Connection::set_netlink_get_strict_chk()` to
+   `set_netlink_strict_chk()`. (d0b2d6c)
+
+### New features
+ - Add `ConnectionHandle::shutdown()` to gracefully shut down a connection
+   even while its unsolicited stream is alive, and document every way a
+   connection terminates. (1cc0cd8)
+ - Re-export `netlink_packet_core` as `packet_core` and add `sys::Socket`.
+   (0898df5)
+
+### Bug fixes
+ - Return an error for requests submitted while the connection terminates
+   instead of silently losing them. (60ecc1e)
+ - Wake an idle connection when the unsolicited stream is closed or dropped,
+   so it can shut down cleanly. (5cae19b)
+ - Wait for pending socket writes before the connection shuts down. (7c6cd49)
+ - Pad batched messages in outgoing datagrams to `NLMSG_ALIGNTO`. (8ac42b5)
+ - Reject codec byte counts that are zero or exceed the datagram length,
+   which could loop forever or panic. (2921944)
+ - Treat `NLMSG_DONE` messages without an error code as successful. (d0b2d6c)
+ - Allow cloning `ConnectionHandle<T>` without requiring `T: Clone`. (2b8f849)
+ - Use netlink-packet-core 1.0.0 and netlink-sys 1.0.0-rc3. (d0b2d6c)
+
 ## [1.0.0-rc3] - 2026-12-13
 ### Breaking changes
  - API break: `NetlinkUnsolicitedStream::Item` is now a `Result` carrying a
